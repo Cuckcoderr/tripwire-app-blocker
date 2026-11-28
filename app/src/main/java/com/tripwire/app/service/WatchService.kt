@@ -112,7 +112,8 @@ class WatchService : LifecycleService() {
             val state = rules.current()
             val now = time.now()
             if (state.hasNothingToGuard) {
-                onMain { enforcer.cancel() }
+                // E.g. the last manual block ended: a covered app is uncovered the usual way.
+                onMain { enforcer.releaseAll() }
                 setText("No apps guarded")
                 wake.receive() // wait for a rule change or screen event
                 continue
@@ -137,6 +138,9 @@ class WatchService : LifecycleService() {
                         }
                     }
                 }
+            } else if (fg != null) {
+                // No rules left for the app in front (its manual block ended and was removed): allowed.
+                onMain { enforcer.onAllowed(fg) }
             }
             // While an app is covered, notice quickly when the user leaves it or the block ends.
             if (enforcer.isActive) nextMs = minOf(nextMs, COVERED_TICK_MS)

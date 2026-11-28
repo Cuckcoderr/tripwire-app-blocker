@@ -97,6 +97,12 @@ class BlockEnforcer @Inject constructor(
         if (target == pkg) release()
     }
 
+    /** Call when nothing is guarded any more: a cover still up plays backwards, as when its block ends. */
+    @MainThread
+    fun releaseAll() {
+        if (target != null) release()
+    }
+
     /** Call with the app now in front; leaving the blocked app removes the cover at once. */
     @MainThread
     fun onForeground(pkg: String?) {
