@@ -196,12 +196,16 @@ private fun HealthSection() {
 
 @Composable
 private fun HealthRow(title: String, ok: Boolean, whenMissing: String, onFix: () -> Unit) {
-    ListItem(
-        onClick = onFix,
-        enabled = !ok,
-        supportingContent = if (ok) null else ({ Text(whenMissing) }),
-        trailingContent = { if (ok) StatusChip("OK", StatusColors.allowed) else StatusChip("Fix", StatusColors.blocked) },
-    ) { Text(title) }
+    if (ok) {
+        // A plain row: nothing to fix, and it shouldn't look disabled.
+        ListItem(trailingContent = { StatusChip("OK", StatusColors.allowed) }) { Text(title) }
+    } else {
+        ListItem(
+            onClick = onFix,
+            supportingContent = { Text(whenMissing) },
+            trailingContent = { StatusChip("Fix", StatusColors.blocked) },
+        ) { Text(title) }
+    }
 }
 
 @Composable

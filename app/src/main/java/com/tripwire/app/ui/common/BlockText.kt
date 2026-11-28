@@ -19,7 +19,9 @@ object BlockText {
 
     fun availableAgain(until: ZonedDateTime, now: ZonedDateTime): String = "Available again ${relative(until, now)}"
 
-    fun blockedUntil(until: ZonedDateTime, now: ZonedDateTime): String = "Blocked until ${relative(until, now)}"
+    fun blockedUntil(until: ZonedDateTime, now: ZonedDateTime): String = "Blocked until ${relative(until, now).removePrefix("at ")}"
+
+    fun apps(count: Int): String = if (count == 1) "1 app" else "$count apps"
 
     fun remaining(r: Remaining): String = when (r) {
         is Remaining.MinutesThisHour -> "${r.minutes} min left this hour"

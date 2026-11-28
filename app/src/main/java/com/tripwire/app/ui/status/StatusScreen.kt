@@ -89,7 +89,7 @@ fun StatusScreen(vm: StatusViewModel = hiltViewModel()) {
                             Icon(Icons.Filled.Lock, contentDescription = null)
                             Column(Modifier.padding(start = 16.dp).weight(1f)) {
                                 Text(b.title, style = MaterialTheme.typography.titleMedium)
-                                Text("Ends ${BlockText.relative(b.endsAt, ui.now)} · ${b.apps.size} apps", style = MaterialTheme.typography.bodyMedium)
+                                Text("Ends ${BlockText.relative(b.endsAt, ui.now)} · ${BlockText.apps(b.apps.size)}", style = MaterialTheme.typography.bodyMedium)
                             }
                         }
                     }
