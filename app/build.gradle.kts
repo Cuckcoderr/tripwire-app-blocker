@@ -71,8 +71,6 @@ dependencies {
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)
     implementation(libs.androidx.hilt.navigation.compose)
-    implementation(libs.androidx.hilt.work)
-    ksp(libs.androidx.hilt.compiler)
 
     // Storage: rules as JSON in DataStore, usage cache in Room
     implementation(libs.androidx.datastore)
