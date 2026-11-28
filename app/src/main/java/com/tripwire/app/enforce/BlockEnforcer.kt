@@ -10,6 +10,7 @@ import android.view.View
 import android.view.WindowManager
 import androidx.annotation.MainThread
 import com.tripwire.app.core.policy.BlockDecision
+import com.tripwire.app.core.policy.RepeatAttempts
 import com.tripwire.app.ui.common.BlockText
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
@@ -43,21 +44,44 @@ class BlockEnforcer @Inject constructor(@ApplicationContext private val context:
     private var job: Job? = null
     private var target: String? = null
     private var phase: Phase? = null
+    private var solidAt = 0L
+    private val attempts = RepeatAttempts()
 
-    /** Starts (or continues) blocking [pkg]. Repeated calls for the same app are ignored. */
+    /**
+     * Starts (or continues) blocking [pkg].
+     *
+     * While the blur is running, repeated calls for the same app are ignored. Once the solid page
+     * has been shown, the app being in front again means the user came back to it (possibly
+     * between two checks, unseen), so it is blocked again.
+     *
+     * The first open during a block blurs in; any later open before that block ends (including
+     * after leaving mid-blur) goes straight to the solid block page.
+     */
     @MainThread
     fun enforce(scope: CoroutineScope, pkg: String, decision: BlockDecision.Blocked, blurIn: Duration, now: ZonedDateTime) {
-        if (target == pkg && phase != null) return
+        if (target == pkg) {
+            if (phase == Phase.BLURRING) return
+            // Allow time for the block page itself to come to the front.
+            if (phase == Phase.SOLID && SystemClock.uptimeMillis() - solidAt < SOLID_SETTLE_MS) return
+        }
         cancel()
         target = pkg
         phase = Phase.BLURRING
         val headline = BlockText.headline(decision.reason)
         val untilMs = decision.until.toInstant().toEpochMilli()
 
-        val shown = showOverlay()
+        attempts.prune(now.toInstant())
+        val repeat = attempts.isRepeat(pkg, now.toInstant())
+        attempts.record(pkg, decision.until.toInstant())
+        val blurMs = if (repeat) 0L else blurIn.toMillis()
+
+        // A repeat open covers the app at once; the overlay must still be visible so Android
+        // allows the block page to start from the background.
+        val shown = showOverlay(opaque = blurMs == 0L)
         job = scope.launch {
-            if (shown && blurIn.toMillis() > 0) animate(blurIn.toMillis())
+            if (shown && blurMs > 0) animate(blurMs)
             phase = Phase.SOLID
+            solidAt = SystemClock.uptimeMillis()
             context.startActivity(BlockActivity.intent(context, pkg, headline, untilMs))
             // Keep the overlay a moment so the activity appears over it without a flash.
             delay(600)
@@ -99,7 +123,7 @@ class BlockEnforcer @Inject constructor(@ApplicationContext private val context:
         }
     }
 
-    private fun showOverlay(): Boolean {
+    private fun showOverlay(opaque: Boolean): Boolean {
         if (!Settings.canDrawOverlays(context)) return false
         val view = View(context).apply { setBackgroundColor(scrimColor()) }
         val lp = WindowManager.LayoutParams(
@@ -112,7 +136,7 @@ class BlockEnforcer @Inject constructor(@ApplicationContext private val context:
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT,
         ).apply {
-            alpha = 0f
+            alpha = if (opaque) 1f else 0f
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
@@ -146,5 +170,6 @@ class BlockEnforcer @Inject constructor(@ApplicationContext private val context:
     private companion object {
         const val MAX_BLUR_PX = 120
         const val FRAME_MS = 32L
+        const val SOLID_SETTLE_MS = 2_000L
     }
 }
