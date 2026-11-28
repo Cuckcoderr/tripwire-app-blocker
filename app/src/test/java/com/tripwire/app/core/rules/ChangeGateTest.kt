@@ -1,0 +1,131 @@
+package com.tripwire.app.core.rules
+
+import com.tripwire.app.core.policy.AppLimits
+import com.tripwire.app.core.policy.ManualBlock
+import com.tripwire.app.core.policy.Rules
+import com.tripwire.app.core.policy.ScheduledBlock
+import com.tripwire.app.core.settings.WatchSettings
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.time.DayOfWeek.MONDAY
+import java.time.LocalTime
+import java.time.ZoneId
+import java.time.ZonedDateTime
+
+class ChangeGateTest {
+
+    private val zone = ZoneId.of("Asia/Kolkata")
+    private val app = "social"
+    private fun at(day: Int, hour: Int, minute: Int = 0) = ZonedDateTime.of(2026, 11, day, hour, minute, 0, 0, zone) // 23 = Monday
+
+    private val base = TripwireState(rules = Rules(apps = mapOf(app to AppLimits(hourlyMin = 15, dailyMin = 60, hourlyOpens = 4))))
+
+    // --- App limits ------------------------------------------------------------------------
+
+    @Test fun `tightening applies immediately even while blocked`() {
+        val e = ChangeGate.setAppLimits(base, app, AppLimits(10, 30, 2), at(23, 14, 20), appBlocked = true)
+        assertEquals(AppLimits(10, 30, 2), e.state.rules.apps[app])
+        assertNull(e.appliesAt)
+    }
+
+    @Test fun `loosening while not blocked applies immediately`() {
+        val e = ChangeGate.setAppLimits(base, app, AppLimits(30, 90, 8), at(23, 14, 20), appBlocked = false)
+        assertEquals(AppLimits(30, 90, 8), e.state.rules.apps[app])
+        assertNull(e.appliesAt)
+    }
+
+    @Test fun `loosening while blocked waits for each limit's reset`() {
+        val e = ChangeGate.setAppLimits(base, app, AppLimits(30, 90, 4), at(23, 14, 20), appBlocked = true)
+        assertEquals(base.rules.apps[app], e.state.rules.apps[app])
+        assertEquals(at(24, 0), e.appliesAt) // daily waits for the day start, the latest
+        val hourly = ChangeGate.applyDue(e.state, at(23, 15))
+        assertEquals(AppLimits(30, 60, 4), hourly.rules.apps[app])
+        val daily = ChangeGate.applyDue(hourly, at(24, 0))
+        assertEquals(AppLimits(30, 90, 4), daily.rules.apps[app])
+        assertTrue(daily.pending.isEmpty())
+    }
+
+    @Test fun `removing all limits while blocked removes the app at reset`() {
+        val e = ChangeGate.setAppLimits(base, app, AppLimits(), at(23, 14), appBlocked = true)
+        assertEquals(base.rules.apps[app], e.state.rules.apps[app])
+        assertNull(ChangeGate.applyDue(e.state, at(24, 0)).rules.apps[app])
+    }
+
+    @Test fun `a newer edit replaces a waiting one`() {
+        val first = ChangeGate.setAppLimits(base, app, AppLimits(30, 60, 4), at(23, 14), appBlocked = true)
+        val second = ChangeGate.setAppLimits(first.state, app, AppLimits(15, 60, 4), at(23, 14, 5), appBlocked = true)
+        assertTrue(second.state.pending.isEmpty())
+    }
+
+    @Test fun `limits are clamped to their ranges`() {
+        val e = ChangeGate.setAppLimits(TripwireState(), app, AppLimits(500, 5000, 0), at(23, 9), appBlocked = false)
+        assertEquals(AppLimits(59, 600, 1), e.state.rules.apps[app])
+    }
+
+    // --- Scheduled blocks ------------------------------------------------------------------
+
+    private val study = ScheduledBlock("b1", "Study", true, setOf(app), LocalTime.of(17, 0), LocalTime.of(21, 0), setOf(MONDAY))
+    private val withBlock = TripwireState(rules = Rules(scheduledBlocks = listOf(study)))
+
+    @Test fun `editing an inactive block applies immediately`() {
+        val e = ChangeGate.saveBlock(withBlock, study.copy(end = LocalTime.of(18, 0)), at(23, 10))
+        assertEquals(LocalTime.of(18, 0), e.state.rules.scheduledBlocks.single().end)
+        assertNull(e.appliesAt)
+    }
+
+    @Test fun `extending an active block applies immediately`() {
+        val e = ChangeGate.saveBlock(withBlock, study.copy(end = LocalTime.of(22, 0), apps = setOf(app, "video")), at(23, 18))
+        assertEquals(LocalTime.of(22, 0), e.state.rules.scheduledBlocks.single().end)
+        assertNull(e.appliesAt)
+    }
+
+    @Test fun `shortening an active block waits for the current run to end, but added apps apply now`() {
+        val e = ChangeGate.saveBlock(withBlock, study.copy(end = LocalTime.of(19, 0), apps = setOf(app, "video")), at(23, 18))
+        val held = e.state.rules.scheduledBlocks.single()
+        assertEquals(LocalTime.of(21, 0), held.end)
+        assertEquals(setOf(app, "video"), held.apps)
+        assertEquals(at(23, 21), e.appliesAt)
+        assertEquals(LocalTime.of(19, 0), ChangeGate.applyDue(e.state, at(23, 21)).rules.scheduledBlocks.single().end)
+    }
+
+    @Test fun `disabling or deleting an active block waits for the current run to end`() {
+        val disabled = ChangeGate.setBlockEnabled(withBlock, "b1", false, at(23, 18))
+        assertTrue(disabled.state.rules.scheduledBlocks.single().enabled)
+        assertEquals(at(23, 21), disabled.appliesAt)
+
+        val deleted = ChangeGate.deleteBlock(withBlock, "b1", at(23, 18))
+        assertEquals(1, deleted.state.rules.scheduledBlocks.size)
+        assertTrue(ChangeGate.applyDue(deleted.state, at(23, 21)).rules.scheduledBlocks.isEmpty())
+    }
+
+    @Test fun `deleting an inactive block is immediate`() {
+        assertTrue(ChangeGate.deleteBlock(withBlock, "b1", at(23, 10)).state.rules.scheduledBlocks.isEmpty())
+    }
+
+    // --- Manual blocks, settings -----------------------------------------------------------
+
+    @Test fun `finished manual blocks are dropped`() {
+        val s = ChangeGate.addManualBlock(TripwireState(), ManualBlock("m1", setOf(app), at(23, 17))).state
+        assertEquals(1, ChangeGate.applyDue(s, at(23, 16)).rules.manualBlocks.size)
+        assertTrue(ChangeGate.applyDue(s, at(23, 17)).rules.manualBlocks.isEmpty())
+    }
+
+    @Test fun `longer timing waits until the next day start, shorter applies now`() {
+        val e = ChangeGate.setWatch(TripwireState(), WatchSettings(pollIntervalSec = 2, blurInSec = 20), at(23, 14))
+        assertEquals(WatchSettings(2, 10), e.state.watch)
+        assertEquals(at(24, 0), e.appliesAt)
+        assertEquals(WatchSettings(2, 20), ChangeGate.applyDue(e.state, at(24, 0)).watch)
+    }
+
+    @Test fun `day start change applies at the next day start`() {
+        val e = ChangeGate.setDayStart(TripwireState(), LocalTime.of(4, 0), at(23, 14))
+        assertEquals(LocalTime.MIDNIGHT, e.state.rules.dayStart)
+        assertEquals(LocalTime.of(4, 0), ChangeGate.applyDue(e.state, at(24, 0)).rules.dayStart)
+    }
+
+    @Test fun `applyDue returns the same state when nothing is due`() {
+        assertTrue(ChangeGate.applyDue(base, at(23, 9)) === base)
+    }
+}
