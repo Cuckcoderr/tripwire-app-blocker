@@ -44,7 +44,14 @@ data class Rules(
 /** Usage of one app, as measured from Android usage events. */
 data class UsageSnapshot(
     val pkg: String,
+    /** Foreground time in the current clock hour, including the current session. */
     val msThisHour: Long,
+    /** Foreground time since the current day start, including the current session. */
     val msToday: Long,
+    /**
+     * Counted opens in the current clock hour, NOT including the session being decided.
+     * So with a limit of 4, the 4th open is allowed (3 prior opens) and the 5th is blocked.
+     * Attempted opens while blocked are never counted.
+     */
     val opensThisHour: Int,
 )

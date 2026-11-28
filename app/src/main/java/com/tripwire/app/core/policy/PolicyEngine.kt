@@ -13,8 +13,18 @@ interface PolicyEngine {
 }
 
 sealed interface BlockDecision {
-    /** Allowed. [tightest] is the allowance closest to running out, or null if the app has no limits. */
-    data class Allowed(val tightest: Remaining?) : BlockDecision
+    /**
+     * Allowed.
+     *
+     * @property tightest the allowance closest to running out, or null if the app has no limits.
+     * @property nextCheckAt the earliest moment this decision could change if the app stays in
+     *   front (a time limit running out or a scheduled block starting), or null if nothing is
+     *   coming. The watcher polls at this moment if it falls before its regular 5 s poll.
+     */
+    data class Allowed(
+        val tightest: Remaining?,
+        val nextCheckAt: ZonedDateTime? = null,
+    ) : BlockDecision
 
     /** Blocked by [reason] until [until], the latest end time of all active reasons. */
     data class Blocked(val reason: BlockReason, val until: ZonedDateTime) : BlockDecision
