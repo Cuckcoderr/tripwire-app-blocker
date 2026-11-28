@@ -1,0 +1,16 @@
+# Normalise line endings in the repo; check out with the platform's native endings.
+* text=auto
+
+# Shell scripts must keep LF or they break on macOS/Linux.
+gradlew text eol=lf
+*.sh text eol=lf
+
+# Windows scripts keep CRLF.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Binary files.
+*.jar binary
+*.png binary
+*.jpg binary
+*.webp binary
