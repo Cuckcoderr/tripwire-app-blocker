@@ -1,3 +1,5 @@
+import java.util.Properties
+
 // AGP 9 has built-in Kotlin support, so no separate kotlin-android plugin is needed.
 plugins {
     alias(libs.plugins.android.application)
@@ -25,8 +27,26 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    // Release signing comes from a properties file outside the repo, named by the Gradle property
+    // tripwire.keystore (e.g. in ~/.gradle/gradle.properties). Without it, release builds are unsigned.
+    val signingProps = providers.gradleProperty("tripwire.keystore").orNull
+        ?.let { file(it) }
+        ?.takeIf { it.isFile }
+        ?.let { f -> Properties().apply { f.inputStream().use { load(it) } } }
+    signingConfigs {
+        if (signingProps != null) {
+            create("release") {
+                storeFile = file(signingProps.getProperty("storeFile"))
+                storePassword = signingProps.getProperty("storePassword")
+                keyAlias = signingProps.getProperty("keyAlias")
+                keyPassword = signingProps.getProperty("keyPassword")
+            }
+        }
+    }
+
     buildTypes {
         release {
+            signingConfig = signingConfigs.findByName("release")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
