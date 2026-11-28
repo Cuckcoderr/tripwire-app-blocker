@@ -1,0 +1,25 @@
+*.iml
+.gradle/
+.kotlin/
+/local.properties
+/.idea/
+.DS_Store
+/build/
+/app/build/
+/captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.aab
+*.keystore
+*.jks
+
+# Secrets and machine-specific config (never commit)
+local.properties
+keystore.properties
+signing.properties
+secrets.properties
+*.env
+.env*
+google-services.json
+.claude/settings.local.json
