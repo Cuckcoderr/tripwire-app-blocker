@@ -1,22 +1,15 @@
 package com.tripwire.app.enforce
 
 import android.content.Context
-import android.content.res.Configuration
-import android.graphics.PixelFormat
-import android.os.Build
+import android.content.Intent
 import android.os.SystemClock
-import android.provider.Settings
-import android.view.View
-import android.view.WindowManager
 import androidx.annotation.MainThread
 import com.tripwire.app.core.policy.BlockDecision
-import com.tripwire.app.core.policy.RepeatAttempts
+import com.tripwire.app.system.InstalledApps
 import com.tripwire.app.ui.common.BlockText
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.time.Duration
 import java.time.ZonedDateTime
@@ -24,152 +17,148 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Shows the gradual block: an untouchable overlay that blurs and fades in over the blur-in
- * duration, then the solid [BlockActivity].
+ * Covers a blocked app with a [BlockOverlay]: the blur builds up, then a card with the app icon,
+ * when it's available again and Go home. The blur stays until the user leaves, or until the block
+ * ends, when it plays backwards over as long as it took to come in, and the app can be used again.
  *
- * The blur is drawn by the system compositor (blur-behind), so Tripwire never reads what is on
- * screen. Without cross-window blur (Android 8–11, low-end devices, battery saver) or with
- * reduce-motion on, a scrim fades in instead.
+ * If the app was allowed when it came to the front and the limit ran out (or a block started)
+ * while in use, the blur takes the user's blur-in time. If it was already blocked when it came
+ * to the front, it blurs in fast.
+ *
+ * Once fully covered, the app is asked to pause its sound (if that setting is on).
  *
  * Main thread only.
  */
 @Singleton
-class BlockEnforcer @Inject constructor(@ApplicationContext private val context: Context) {
+class BlockEnforcer @Inject constructor(
+    @ApplicationContext private val context: Context,
+    private val apps: InstalledApps,
+    private val audio: AudioPause,
+) {
 
-    private enum class Phase { BLURRING, SOLID }
-
-    private val wm = context.getSystemService(WindowManager::class.java)
-    private var overlay: View? = null
-    private var params: WindowManager.LayoutParams? = null
+    private var overlay: BlockOverlay? = null
     private var job: Job? = null
-    private var target: String? = null
-    private var phase: Phase? = null
-    private var solidAt = 0L
-    private val attempts = RepeatAttempts()
+    private var releasing: BlockOverlay? = null
+    private var releaseJob: Job? = null
+    private var scope: CoroutineScope? = null
+    private var coverMs = 0L
+    private var leftPkg: String? = null
+    private var leftAt = 0L
+
+    @Volatile private var target: String? = null
+
+    /** Set by the watcher: called when the user may have left the blocked app, to check right away. */
+    var onCheckNow: (() -> Unit)? = null
+
+    /** True while an app is being covered; the watcher then checks the foreground app more often. */
+    val isActive: Boolean get() = target != null
 
     /**
-     * Starts (or continues) blocking [pkg].
-     *
-     * While the blur is running, repeated calls for the same app are ignored. Once the solid page
-     * has been shown, the app being in front again means the user came back to it (possibly
-     * between two checks, unseen), so it is blocked again.
-     *
-     * The first open during a block blurs in; any later open before that block ends (including
-     * after leaving mid-blur) goes straight to the solid block page.
+     * Covers [pkg]. [blockedOnArrival]: the app was already blocked when it came to the front,
+     * so it blurs in fast; otherwise the limit ran out during use and it takes [blurIn].
      */
     @MainThread
-    fun enforce(scope: CoroutineScope, pkg: String, decision: BlockDecision.Blocked, blurIn: Duration, now: ZonedDateTime) {
-        if (target == pkg) {
-            if (phase == Phase.BLURRING) return
-            // Allow time for the block page itself to come to the front.
-            if (phase == Phase.SOLID && SystemClock.uptimeMillis() - solidAt < SOLID_SETTLE_MS) return
-        }
+    fun enforce(
+        scope: CoroutineScope,
+        pkg: String,
+        decision: BlockDecision.Blocked,
+        blurIn: Duration,
+        pauseAudio: Boolean,
+        blockedOnArrival: Boolean,
+    ) {
+        if (target == pkg) return
+        // Just pressed Go home: usage events may still show the app in front for a moment.
+        if (pkg == leftPkg && SystemClock.uptimeMillis() - leftAt < LEAVE_GRACE_MS) return
+
         cancel()
+        this.scope = scope
+        val o = BlockOverlay(context)
+        if (!o.show()) return
+        overlay = o
         target = pkg
-        phase = Phase.BLURRING
-        val headline = BlockText.headline(decision.reason)
-        val untilMs = decision.until.toInstant().toEpochMilli()
 
-        attempts.prune(now.toInstant())
-        val repeat = attempts.isRepeat(pkg, now.toInstant())
-        attempts.record(pkg, decision.until.toInstant())
-        val blurMs = if (repeat) 0L else blurIn.toMillis()
-
-        // A repeat open covers the app at once; the overlay must still be visible so Android
-        // allows the block page to start from the background.
-        val shown = showOverlay(opaque = blurMs == 0L)
+        val blurMs = when {
+            BlockOverlay.reduceMotion(context) -> 0L
+            blockedOnArrival -> minOf(blurIn.toMillis(), FAST_BLUR_MS)
+            else -> blurIn.toMillis()
+        }
+        coverMs = blurMs
+        val info = BlockText.availableAgain(decision.until, ZonedDateTime.now(decision.until.zone), seconds = true)
         job = scope.launch {
-            if (shown && blurMs > 0) animate(blurMs)
-            phase = Phase.SOLID
-            solidAt = SystemClock.uptimeMillis()
-            context.startActivity(BlockActivity.intent(context, pkg, headline, untilMs))
-            // Keep the overlay a moment so the activity appears over it without a flash.
-            delay(600)
-            removeOverlay()
+            o.play(blurMs)
+            if (pauseAudio) audio.pause()
+            o.showCard(apps.icon(pkg), info, "Go home", onButton = { goHome(pkg) }, onFocusLost = { onCheckNow?.invoke() })
         }
     }
 
-    /** Call with the app now in front; leaving the blocked app cancels the blur. */
+    /** Call when the app in front is guarded but allowed. A cover whose block has ended plays backwards. */
+    @MainThread
+    fun onAllowed(pkg: String) {
+        if (target == pkg) release()
+    }
+
+    /** Call with the app now in front; leaving the blocked app removes the cover at once. */
     @MainThread
     fun onForeground(pkg: String?) {
         val t = target ?: return
-        if (pkg == t || pkg == context.packageName) return
-        cancel()
+        if (pkg != t) cancel()
     }
 
     @MainThread
     fun cancel() {
         job?.cancel()
         job = null
-        removeOverlay()
-        target = null
-        phase = null
-    }
-
-    private suspend fun animate(totalMs: Long) {
-        val view = overlay ?: return
-        val lp = params ?: return
-        val blur = canBlur()
-        val start = SystemClock.uptimeMillis()
-        // A time-based loop rather than an Animator, so it still runs when system animations are off.
-        while (kotlinx.coroutines.currentCoroutineContext().isActive) {
-            val t = ((SystemClock.uptimeMillis() - start).toFloat() / totalMs).coerceIn(0f, 1f)
-            val eased = t * t * t // slow at first, then faster
-            lp.alpha = eased
-            if (blur) lp.blurBehindRadius = (eased * MAX_BLUR_PX).toInt()
-            runCatching { wm.updateViewLayout(view, lp) }.onFailure { return }
-            if (t >= 1f) break
-            delay(FRAME_MS)
-        }
-    }
-
-    private fun showOverlay(opaque: Boolean): Boolean {
-        if (!Settings.canDrawOverlays(context)) return false
-        val view = View(context).apply { setBackgroundColor(scrimColor()) }
-        val lp = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-            PixelFormat.TRANSLUCENT,
-        ).apply {
-            alpha = if (opaque) 1f else 0f
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-            }
-            if (canBlur()) {
-                flags = flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
-                blurBehindRadius = 0
-            }
-        }
-        return runCatching { wm.addView(view, lp) }
-            .onSuccess { overlay = view; params = lp }
-            .isSuccess
-    }
-
-    private fun removeOverlay() {
-        overlay?.let { runCatching { wm.removeViewImmediate(it) } }
+        overlay?.dismiss()
         overlay = null
-        params = null
+        target = null
+        releaseJob?.cancel()
+        releaseJob = null
+        releasing?.dismiss()
+        releasing = null
+        audio.resumeAfterLeaving()
     }
 
-    private fun canBlur(): Boolean =
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && wm.isCrossWindowBlurEnabled && !reduceMotion()
+    /** The block ended while the app was covered: uncover it with the same animation, backwards. */
+    private fun release() {
+        val o = overlay
+        val s = scope
+        job?.cancel()
+        job = null
+        overlay = null
+        target = null
+        if (o == null || s == null || BlockOverlay.reduceMotion(context)) {
+            o?.dismiss()
+            audio.resume()
+            return
+        }
+        releasing = o
+        releaseJob = s.launch {
+            try {
+                // Clears the same way it came in, but never so fast it looks like it just vanished.
+                o.reverse(maxOf(coverMs, MIN_UNBLUR_MS))
+            } finally {
+                o.dismiss()
+                if (releasing === o) {
+                    releasing = null
+                    audio.resume() // the app is usable again; it may carry on playing
+                }
+            }
+        }
+    }
 
-    private fun reduceMotion(): Boolean =
-        Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
-
-    private fun scrimColor(): Int {
-        val night = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
-        return if (night) 0xFF0E0E0E.toInt() else 0xFFF3F2EE.toInt()
+    private fun goHome(pkg: String) {
+        leftPkg = pkg
+        leftAt = SystemClock.uptimeMillis()
+        // Allowed from the background while the overlay is visible.
+        runCatching {
+            context.startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+        cancel()
     }
 
     private companion object {
-        const val MAX_BLUR_PX = 120
-        const val FRAME_MS = 32L
-        const val SOLID_SETTLE_MS = 2_000L
+        const val FAST_BLUR_MS = 1_000L
+        const val MIN_UNBLUR_MS = 1_500L
+        const val LEAVE_GRACE_MS = 1_500L
     }
 }

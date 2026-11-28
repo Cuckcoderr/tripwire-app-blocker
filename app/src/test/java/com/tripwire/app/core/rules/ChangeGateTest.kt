@@ -1,5 +1,6 @@
 package com.tripwire.app.core.rules
 
+import com.tripwire.app.core.policy.AppGroup
 import com.tripwire.app.core.policy.AppLimits
 import com.tripwire.app.core.policy.ManualBlock
 import com.tripwire.app.core.policy.Rules
@@ -36,15 +37,21 @@ class ChangeGateTest {
         assertNull(e.appliesAt)
     }
 
-    @Test fun `loosening while blocked waits for each limit's reset`() {
+    @Test fun `loosening while blocked waits for the next day start, hourly limits too`() {
         val e = ChangeGate.setAppLimits(base, app, AppLimits(30, 90, 4), at(23, 14, 20), appBlocked = true)
         assertEquals(base.rules.apps[app], e.state.rules.apps[app])
-        assertEquals(at(24, 0), e.appliesAt) // daily waits for the day start, the latest
-        val hourly = ChangeGate.applyDue(e.state, at(23, 15))
-        assertEquals(AppLimits(30, 60, 4), hourly.rules.apps[app])
-        val daily = ChangeGate.applyDue(hourly, at(24, 0))
+        assertEquals(at(24, 0), e.appliesAt)
+        // Not at the next hour, even though the hourly limit resets then.
+        assertEquals(base.rules.apps[app], ChangeGate.applyDue(e.state, at(23, 15)).rules.apps[app])
+        val daily = ChangeGate.applyDue(e.state, at(24, 0))
         assertEquals(AppLimits(30, 90, 4), daily.rules.apps[app])
         assertTrue(daily.pending.isEmpty())
+    }
+
+    @Test fun `a mixed edit applies the tighter part now`() {
+        val e = ChangeGate.setAppLimits(base, app, AppLimits(30, 45, 4), at(23, 14), appBlocked = true)
+        assertEquals(AppLimits(15, 45, 4), e.state.rules.apps[app])
+        assertEquals(PendingChange.Limits(app, AppLimits(30, 45, 4), at(24, 0)), e.state.pending.single())
     }
 
     @Test fun `removing all limits while blocked removes the app at reset`() {
@@ -62,6 +69,42 @@ class ChangeGateTest {
     @Test fun `limits are clamped to their ranges`() {
         val e = ChangeGate.setAppLimits(TripwireState(), app, AppLimits(500, 5000, 0), at(23, 9), appBlocked = false)
         assertEquals(AppLimits(59, 600, 1), e.state.rules.apps[app])
+    }
+
+    // --- Groups ----------------------------------------------------------------------------
+
+    private val social = AppGroup("g1", "Social", setOf(app, "video"), AppLimits(hourlyMin = 10))
+    private val grouped = TripwireState(rules = Rules(groups = listOf(social)))
+
+    @Test fun `own limits looser than the group's wait while blocked`() {
+        val e = ChangeGate.setAppLimits(grouped, app, AppLimits(hourlyMin = 30), at(23, 14), appBlocked = true)
+        assertEquals(AppLimits(hourlyMin = 10), e.state.rules.limitsFor(app))
+        assertEquals(AppLimits(hourlyMin = 30), ChangeGate.applyDue(e.state, at(24, 0)).rules.limitsFor(app))
+    }
+
+    @Test fun `removing an app from a group in force waits if it is blocked`() {
+        val e = ChangeGate.saveGroup(grouped, social.copy(apps = setOf("video")), at(23, 14), blockedApps = setOf(app))
+        assertEquals(at(24, 0), e.appliesAt)
+        assertTrue(app in e.state.rules.groups.single().apps)
+        assertNull(ChangeGate.applyDue(e.state, at(24, 0)).rules.limitsFor(app))
+    }
+
+    @Test fun `adding apps and tightening a group apply at once`() {
+        val e = ChangeGate.saveGroup(grouped, social.copy(apps = social.apps + "chat", limits = AppLimits(hourlyMin = 5)), at(23, 14), setOf(app))
+        assertNull(e.appliesAt)
+        assertEquals(AppLimits(hourlyMin = 5), e.state.rules.limitsFor("chat"))
+    }
+
+    @Test fun `a group with no limits and no blocks changes at once`() {
+        val plain = TripwireState(rules = Rules(groups = listOf(social.copy(limits = AppLimits()))))
+        assertNull(ChangeGate.deleteGroup(plain, "g1", at(23, 14), setOf(app)).appliesAt)
+    }
+
+    @Test fun `deleting a group removes it from blocks`() {
+        val s = TripwireState(rules = Rules(groups = listOf(social), scheduledBlocks = listOf(study.copy(groups = setOf("g1")))))
+        val e = ChangeGate.deleteGroup(s, "g1", at(23, 9), blockedApps = emptySet())
+        assertTrue(e.state.rules.groups.isEmpty())
+        assertTrue(e.state.rules.scheduledBlocks.single().groups.isEmpty())
     }
 
     // --- Scheduled blocks ------------------------------------------------------------------

@@ -72,6 +72,17 @@ class UsageRepository @Inject constructor(
         }
     }
 
+    /**
+     * Whether [pkg], the app in front, was already blocked when it came to the front, as of the
+     * last [refresh]. False means it was allowed then: the limit ran out or a block started while
+     * it was in use.
+     */
+    suspend fun blockedOnArrival(state: TripwireState, pkg: String, now: ZonedDateTime): Boolean = mutex.withLock {
+        val l = ledger ?: return@withLock true
+        if (l.current != pkg) return@withLock true
+        isBlocked(l, state, pkg, l.currentSince, now)
+    }
+
     /** Usage of [pkg] at [now], as of the last [refresh]. */
     suspend fun snapshot(state: TripwireState, pkg: String, now: ZonedDateTime): UsageSnapshot = mutex.withLock {
         snapshotOf(ledger ?: return@withLock UsageSnapshot(pkg, 0, 0, 0), state, pkg, now)

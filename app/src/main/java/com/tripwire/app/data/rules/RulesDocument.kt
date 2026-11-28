@@ -1,5 +1,6 @@
 package com.tripwire.app.data.rules
 
+import com.tripwire.app.core.policy.AppGroup
 import com.tripwire.app.core.policy.AppLimits
 import com.tripwire.app.core.policy.ManualBlock
 import com.tripwire.app.core.policy.Rules
@@ -28,6 +29,7 @@ data class RulesDocument(
     val scheduledBlocks: List<ScheduledBlockDto> = emptyList(),
     val manualBlocks: List<ManualBlockDto> = emptyList(),
     val pendingChanges: List<PendingChangeDto> = emptyList(),
+    val groups: List<GroupDto> = emptyList(),
 ) {
     companion object {
         const val CURRENT_SCHEMA = 1
@@ -40,10 +42,14 @@ data class SettingsDto(
     val theme: String = "SYSTEM",
     val pollIntervalSec: Int = WatchSettings.DEFAULT_POLL_SEC,
     val blurInSec: Int = WatchSettings.DEFAULT_BLUR_SEC,
+    val pauseAudio: Boolean = true,
 )
 
 @Serializable
 data class AppLimitsDto(val hourlyMin: Int? = null, val dailyMin: Int? = null, val hourlyOpens: Int? = null)
+
+@Serializable
+data class GroupDto(val id: String, val name: String, val apps: List<String> = emptyList(), val limits: AppLimitsDto = AppLimitsDto())
 
 @Serializable
 data class ScheduledBlockDto(
@@ -54,6 +60,7 @@ data class ScheduledBlockDto(
     val start: String,
     val end: String,
     val days: List<String> = emptyList(),
+    val groups: List<String> = emptyList(),
 )
 
 @Serializable
@@ -63,8 +70,15 @@ data class ManualBlockDto(val id: String, val apps: List<String>, val endsAt: St
 sealed interface PendingChangeDto {
     val appliesAt: String
 
+    /** Older format: one limit of one app. Read and converted; no longer written. */
     @Serializable @SerialName("limit")
     data class Limit(val pkg: String, val field: String, val value: Int?, override val appliesAt: String) : PendingChangeDto
+
+    @Serializable @SerialName("limits")
+    data class Limits(val pkg: String, val limits: AppLimitsDto, override val appliesAt: String) : PendingChangeDto
+
+    @Serializable @SerialName("group")
+    data class Group(val groupId: String, val group: GroupDto?, override val appliesAt: String) : PendingChangeDto
 
     @Serializable @SerialName("block")
     data class Block(val blockId: String, val block: ScheduledBlockDto?, override val appliesAt: String) : PendingChangeDto
@@ -78,17 +92,22 @@ sealed interface PendingChangeDto {
 
 // --- Mapping. Unreadable entries are skipped rather than failing the whole document. --------
 
-fun RulesDocument.toDomain(): TripwireState = TripwireState(
-    rules = Rules(
-        dayStart = parseTime(settings.dayStart) ?: LocalTime.MIDNIGHT,
-        apps = apps.mapValues { (_, l) -> AppLimits(l.hourlyMin, l.dailyMin, l.hourlyOpens) },
-        scheduledBlocks = scheduledBlocks.mapNotNull { it.toDomain() },
-        manualBlocks = manualBlocks.mapNotNull { m -> parseZoned(m.endsAt)?.let { ManualBlock(m.id, m.apps.toSet(), it) } },
-    ),
-    watch = WatchSettings(settings.pollIntervalSec, settings.blurInSec).coerced(),
-    theme = enumOrNull<ThemeMode>(settings.theme) ?: ThemeMode.SYSTEM,
-    pending = pendingChanges.mapNotNull { it.toDomain() },
-)
+fun RulesDocument.toDomain(): TripwireState {
+    val appLimits = apps.mapValues { (_, l) -> l.toDomain() }
+    return TripwireState(
+        rules = Rules(
+            dayStart = parseTime(settings.dayStart) ?: LocalTime.MIDNIGHT,
+            apps = appLimits,
+            scheduledBlocks = scheduledBlocks.mapNotNull { it.toDomain() },
+            manualBlocks = manualBlocks.mapNotNull { m -> parseZoned(m.endsAt)?.let { ManualBlock(m.id, m.apps.toSet(), it) } },
+            groups = groups.map { it.toDomain() },
+        ),
+        watch = WatchSettings(settings.pollIntervalSec, settings.blurInSec).coerced(),
+        theme = enumOrNull<ThemeMode>(settings.theme) ?: ThemeMode.SYSTEM,
+        pauseAudio = settings.pauseAudio,
+        pending = pendingChanges.mapNotNull { it.toDomain(appLimits) },
+    )
+}
 
 fun TripwireState.toDocument(): RulesDocument = RulesDocument(
     settings = SettingsDto(
@@ -96,28 +115,43 @@ fun TripwireState.toDocument(): RulesDocument = RulesDocument(
         theme = theme.name,
         pollIntervalSec = watch.pollIntervalSec,
         blurInSec = watch.blurInSec,
+        pauseAudio = pauseAudio,
     ),
-    apps = rules.apps.mapValues { (_, l) -> AppLimitsDto(l.hourlyMin, l.dailyMin, l.hourlyOpens) },
+    apps = rules.apps.mapValues { (_, l) -> l.toDto() },
     scheduledBlocks = rules.scheduledBlocks.map { it.toDto() },
     manualBlocks = rules.manualBlocks.map { ManualBlockDto(it.id, it.apps.sorted(), it.endsAt.toString()) },
     pendingChanges = pending.map { it.toDto() },
+    groups = rules.groups.map { GroupDto(it.id, it.name, it.apps.sorted(), it.limits.toDto()) },
 )
+
+private fun AppLimitsDto.toDomain() = AppLimits(hourlyMin, dailyMin, hourlyOpens)
+private fun AppLimits.toDto() = AppLimitsDto(hourlyMin, dailyMin, hourlyOpens)
+private fun GroupDto.toDomain() = AppGroup(id, name, apps.toSet(), limits.toDomain())
 
 private fun ScheduledBlockDto.toDomain(): ScheduledBlock? {
     val s = parseTime(start) ?: return null
     val e = parseTime(end) ?: return null
-    return ScheduledBlock(id, name, enabled, apps.toSet(), s, e, days.mapNotNull { enumOrNull<DayOfWeek>(it) }.toSet())
+    return ScheduledBlock(id, name, enabled, apps.toSet(), s, e, days.mapNotNull { enumOrNull<DayOfWeek>(it) }.toSet(), groups.toSet())
 }
 
 private fun ScheduledBlock.toDto() = ScheduledBlockDto(
     id = id, name = name, enabled = enabled, apps = apps.sorted(),
-    start = start.toString(), end = end.toString(), days = days.sorted().map { it.name },
+    start = start.toString(), end = end.toString(), days = days.sorted().map { it.name }, groups = groups.sorted(),
 )
 
-private fun PendingChangeDto.toDomain(): PendingChange? {
+private fun PendingChangeDto.toDomain(apps: Map<String, AppLimits>): PendingChange? {
     val at = parseZoned(appliesAt) ?: return null
     return when (this) {
-        is PendingChangeDto.Limit -> enumOrNull<LimitField>(field)?.let { PendingChange.Limit(pkg, it, value, at) }
+        is PendingChangeDto.Limit -> enumOrNull<LimitField>(field)?.let { f ->
+            val current = apps[pkg] ?: AppLimits()
+            PendingChange.Limits(pkg, when (f) {
+                LimitField.HOURLY_MIN -> current.copy(hourlyMin = value)
+                LimitField.DAILY_MIN -> current.copy(dailyMin = value)
+                LimitField.HOURLY_OPENS -> current.copy(hourlyOpens = value)
+            }, at)
+        }
+        is PendingChangeDto.Limits -> PendingChange.Limits(pkg, limits.toDomain(), at)
+        is PendingChangeDto.Group -> PendingChange.Group(groupId, group?.toDomain(), at)
         is PendingChangeDto.Block -> PendingChange.Block(blockId, block?.toDomain(), at)
         is PendingChangeDto.Watch -> enumOrNull<WatchField>(field)?.let { PendingChange.Watch(it, value, at) }
         is PendingChangeDto.DayStart -> parseTime(value)?.let { PendingChange.DayStart(it, at) }
@@ -125,7 +159,8 @@ private fun PendingChangeDto.toDomain(): PendingChange? {
 }
 
 private fun PendingChange.toDto(): PendingChangeDto = when (this) {
-    is PendingChange.Limit -> PendingChangeDto.Limit(pkg, field.name, value, appliesAt.toString())
+    is PendingChange.Limits -> PendingChangeDto.Limits(pkg, limits.toDto(), appliesAt.toString())
+    is PendingChange.Group -> PendingChangeDto.Group(groupId, group?.let { GroupDto(it.id, it.name, it.apps.sorted(), it.limits.toDto()) }, appliesAt.toString())
     is PendingChange.Block -> PendingChangeDto.Block(blockId, block?.toDto(), appliesAt.toString())
     is PendingChange.Watch -> PendingChangeDto.Watch(field.name, value, appliesAt.toString())
     is PendingChange.DayStart -> PendingChangeDto.DayStart(value.toString(), appliesAt.toString())

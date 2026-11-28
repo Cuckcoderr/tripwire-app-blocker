@@ -1,7 +1,9 @@
 package com.tripwire.app.core.rules
 
+import com.tripwire.app.core.policy.AppGroup
 import com.tripwire.app.core.policy.AppLimits
 import com.tripwire.app.core.policy.ManualBlock
+import com.tripwire.app.core.policy.Rules
 import com.tripwire.app.core.policy.ScheduleEvaluator
 import com.tripwire.app.core.policy.ScheduledBlock
 import com.tripwire.app.core.policy.TimeWindows
@@ -23,32 +25,67 @@ object ChangeGate {
     val DAILY_MIN_RANGE = 1..600
     val HOURLY_OPENS_RANGE = 1..60
 
+    /** Most groups a user can create. */
+    const val MAX_GROUPS = 20
+
     /**
-     * Sets an app's limits. While the app is blocked ([appBlocked]), raising or removing a limit
-     * waits until that limit resets (next hour, or next day start for the daily limit).
+     * Sets an app's own limits ([new] empty removes them, so its groups' limits apply again).
+     * While the app is blocked ([appBlocked]), any limit that ends up looser waits until the next
+     * day start; tighter ones apply at once.
      */
     fun setAppLimits(state: TripwireState, pkg: String, new: AppLimits, now: ZonedDateTime, appBlocked: Boolean): Edit {
-        val old = state.rules.apps[pkg] ?: AppLimits()
-        var effective = old
-        var latest: ZonedDateTime? = null
-        val pending = state.pending.filterNot { it is PendingChange.Limit && it.pkg == pkg }.toMutableList()
+        val target = new.clamped()
+        val pending = state.pending.filterNot { it is PendingChange.Limits && it.pkg == pkg }
+        val withTarget = state.rules.withAppLimits(pkg, target)
+        val oldEffective = state.rules.limitsFor(pkg) ?: AppLimits()
+        val newEffective = withTarget.limitsFor(pkg) ?: AppLimits()
+        val loosened = LimitField.entries.filter { loosens(oldEffective.get(it), newEffective.get(it)) }
+        if (!appBlocked || loosened.isEmpty()) return Edit(state.copy(rules = withTarget, pending = pending), null)
 
-        for (field in LimitField.entries) {
-            val o = old.get(field)
-            val n = new.get(field)?.coerceIn(rangeOf(field))
-            if (appBlocked && loosens(o, n)) {
-                val at = when (field) {
-                    LimitField.DAILY_MIN -> TimeWindows.nextDayStart(now, state.rules.dayStart)
-                    else -> TimeWindows.nextHour(now)
-                }
-                pending += PendingChange.Limit(pkg, field, n, at)
-                latest = later(latest, at)
-            } else {
-                effective = effective.with(field, n)
-            }
+        // Keep the loosened limits at their current values until the day starts again.
+        val holding = loosened.fold(newEffective) { l, f -> l.with(f, oldEffective.get(f)) }
+        val at = TimeWindows.nextDayStart(now, state.rules.dayStart)
+        return Edit(
+            state.copy(rules = state.rules.withAppLimits(pkg, holding), pending = pending + PendingChange.Limits(pkg, target, at)),
+            at,
+        )
+    }
+
+    /**
+     * Adds or updates a group. A change that could give more time in an app (removing apps,
+     * raising or removing a limit) waits until the next day start if the group is in force and
+     * any of its apps is blocked right now ([blockedApps]); added apps and tighter limits apply now.
+     */
+    fun saveGroup(state: TripwireState, group: AppGroup, now: ZonedDateTime, blockedApps: Set<String>): Edit {
+        val g = group.copy(limits = group.limits.clamped())
+        val old = state.rules.groups.firstOrNull { it.id == g.id }
+        val pending = state.pending.filterNot { it is PendingChange.Group && it.groupId == g.id }
+        val looser = old != null && (!g.apps.containsAll(old.apps) || LimitField.entries.any { loosens(old.limits.get(it), g.limits.get(it)) })
+        if (old == null || !looser || !mustWait(state, old, blockedApps)) {
+            return Edit(state.copy(rules = state.rules.withGroup(g), pending = pending), null)
         }
-        val apps = state.rules.apps.toMutableMap().apply { if (effective.isEmpty) remove(pkg) else put(pkg, effective) }
-        return Edit(state.copy(rules = state.rules.copy(apps = apps), pending = pending), latest)
+        val holding = old.copy(
+            name = g.name,
+            apps = old.apps + g.apps,
+            limits = LimitField.entries.fold(g.limits) { l, f -> if (loosens(old.limits.get(f), g.limits.get(f))) l.with(f, old.limits.get(f)) else l },
+        )
+        val at = TimeWindows.nextDayStart(now, state.rules.dayStart)
+        return Edit(state.copy(rules = state.rules.withGroup(holding), pending = pending + PendingChange.Group(g.id, g, at)), at)
+    }
+
+    /** Deletes a group, waiting until the next day start under the same rule as [saveGroup]. */
+    fun deleteGroup(state: TripwireState, groupId: String, now: ZonedDateTime, blockedApps: Set<String>): Edit {
+        val old = state.rules.groups.firstOrNull { it.id == groupId } ?: return Edit(state, null)
+        val pending = state.pending.filterNot { it is PendingChange.Group && it.groupId == groupId }
+        if (!mustWait(state, old, blockedApps)) return Edit(state.copy(rules = state.rules.withoutGroup(groupId), pending = pending), null)
+        val at = TimeWindows.nextDayStart(now, state.rules.dayStart)
+        return Edit(state.copy(pending = pending + PendingChange.Group(groupId, null, at)), at)
+    }
+
+    /** A group is in force if it has limits or is used by an enabled scheduled block. */
+    private fun mustWait(state: TripwireState, group: AppGroup, blockedApps: Set<String>): Boolean {
+        val inForce = !group.limits.isEmpty || state.rules.scheduledBlocks.any { it.enabled && group.id in it.groups }
+        return inForce && group.apps.any { it in blockedApps }
     }
 
     /**
@@ -64,11 +101,11 @@ object ChangeGate {
             return Edit(state.copy(rules = state.rules.copy(scheduledBlocks = replaceBlock(state, block)), pending = pending), null)
         }
         val newEnd = block.takeIf { it.enabled }?.let { ScheduleEvaluator.activeUntil(it, now) }
-        val tightening = newEnd != null && !newEnd.isBefore(oldEnd) && block.apps.containsAll(old.apps)
+        val tightening = newEnd != null && !newEnd.isBefore(oldEnd) && state.rules.appsOf(block).containsAll(state.rules.appsOf(old))
         if (tightening) {
             return Edit(state.copy(rules = state.rules.copy(scheduledBlocks = replaceBlock(state, block)), pending = pending), null)
         }
-        val holding = old.copy(apps = old.apps + block.apps)
+        val holding = old.copy(apps = old.apps + block.apps, groups = old.groups + block.groups)
         return Edit(
             state.copy(
                 rules = state.rules.copy(scheduledBlocks = replaceBlock(state, holding)),
@@ -130,6 +167,9 @@ object ChangeGate {
 
     fun setTheme(state: TripwireState, theme: ThemeMode): Edit = Edit(state.copy(theme = theme), null)
 
+    /** The blur blocks the app either way, so this applies at once. */
+    fun setPauseAudio(state: TripwireState, on: Boolean): Edit = Edit(state.copy(pauseAudio = on), null)
+
     /** Applies pending changes that are due and drops finished manual blocks. Returns [state] itself if nothing changed. */
     fun applyDue(state: TripwireState, now: ZonedDateTime): TripwireState {
         val (due, waiting) = state.pending.partition { !it.appliesAt.isAfter(now) }
@@ -139,11 +179,8 @@ object ChangeGate {
         var s = state.copy(pending = waiting, rules = state.rules.copy(manualBlocks = state.rules.manualBlocks - expired.toSet()))
         for (change in due.sortedBy { it.appliesAt.toInstant() }) {
             s = when (change) {
-                is PendingChange.Limit -> {
-                    val limits = (s.rules.apps[change.pkg] ?: AppLimits()).with(change.field, change.value)
-                    val apps = s.rules.apps.toMutableMap().apply { if (limits.isEmpty) remove(change.pkg) else put(change.pkg, limits) }
-                    s.copy(rules = s.rules.copy(apps = apps))
-                }
+                is PendingChange.Limits -> s.copy(rules = s.rules.withAppLimits(change.pkg, change.limits))
+                is PendingChange.Group -> s.copy(rules = change.group?.let { s.rules.withGroup(it) } ?: s.rules.withoutGroup(change.groupId))
                 is PendingChange.Block -> {
                     val blocks = change.block?.let { replaceBlock(s, it) }
                         ?: s.rules.scheduledBlocks.filterNot { it.id == change.blockId }
@@ -164,7 +201,25 @@ object ChangeGate {
 
     private fun loosens(old: Int?, new: Int?): Boolean = old != null && (new == null || new > old)
 
-    private fun later(a: ZonedDateTime?, b: ZonedDateTime): ZonedDateTime = if (a == null || b.isAfter(a)) b else a
+    private fun AppLimits.clamped() = AppLimits(
+        hourlyMin = hourlyMin?.coerceIn(HOURLY_MIN_RANGE),
+        dailyMin = dailyMin?.coerceIn(DAILY_MIN_RANGE),
+        hourlyOpens = hourlyOpens?.coerceIn(HOURLY_OPENS_RANGE),
+    )
+
+    private fun Rules.withAppLimits(pkg: String, limits: AppLimits): Rules =
+        copy(apps = apps.toMutableMap().apply { if (limits.isEmpty) remove(pkg) else put(pkg, limits) })
+
+    private fun Rules.withGroup(group: AppGroup): Rules {
+        val i = groups.indexOfFirst { it.id == group.id }
+        return copy(groups = if (i < 0) groups + group else groups.toMutableList().apply { set(i, group) })
+    }
+
+    /** Removes the group, and its id from blocks that used it. */
+    private fun Rules.withoutGroup(groupId: String): Rules = copy(
+        groups = groups.filterNot { it.id == groupId },
+        scheduledBlocks = scheduledBlocks.map { if (groupId in it.groups) it.copy(groups = it.groups - groupId) else it },
+    )
 
     private fun replaceBlock(state: TripwireState, block: ScheduledBlock): List<ScheduledBlock> {
         val blocks = state.rules.scheduledBlocks

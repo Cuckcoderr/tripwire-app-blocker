@@ -10,7 +10,7 @@ import javax.inject.Inject
 class DefaultPolicyEngine @Inject constructor() : PolicyEngine {
 
     override fun decide(rules: Rules, usage: UsageSnapshot, pkg: String, now: ZonedDateTime): BlockDecision {
-        val limits = LimitEvaluator.evaluate(rules.apps[pkg], usage, rules, now)
+        val limits = LimitEvaluator.evaluate(rules.limitsFor(pkg), usage, rules, now)
         val reasons = limits.reasons + ScheduleEvaluator.activeBlocks(rules, pkg, now)
 
         // The page shows the reason that ends last; on a tie the first listed wins

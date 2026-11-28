@@ -180,4 +180,38 @@ class DefaultPolicyEngineTest {
         val d = engine.decide(limits(hourly = 15), usage(minThisHour = 15), app, now) as BlockDecision.Blocked
         assertEquals(ZonedDateTime.of(2026, 3, 8, 3, 0, 0, 0, ny).toInstant(), d.until.toInstant())
     }
+
+    // --- Groups ----------------------------------------------------------------------------
+
+    @Test fun `a group's limit applies to each app in it`() {
+        val rules = Rules(groups = listOf(AppGroup("g", "Social", setOf(app, other), AppLimits(hourlyMin = 10))))
+        assertBlocked(decide(rules, at(23, 14, 30), usage(minThisHour = 10)), BlockReason.HourlyLimit, at(23, 15))
+        assertBlocked(decide(rules, at(23, 14, 30), usage(minThisHour = 10), pkg = other), BlockReason.HourlyLimit, at(23, 15))
+    }
+
+    @Test fun `an app's own limits win over its groups'`() {
+        val rules = Rules(
+            apps = mapOf(app to AppLimits(dailyMin = 60)),
+            groups = listOf(AppGroup("g", "Social", setOf(app), AppLimits(hourlyMin = 10))),
+        )
+        assertAllowed(decide(rules, at(23, 14, 30), usage(minThisHour = 20, minToday = 20)))
+    }
+
+    @Test fun `across groups the most generous limit wins`() {
+        val rules = Rules(groups = listOf(
+            AppGroup("a", "A", setOf(app), AppLimits(hourlyMin = 10)),
+            AppGroup("b", "B", setOf(app), AppLimits(hourlyMin = 30, dailyMin = 60)),
+        ))
+        assertEquals(AppLimits(hourlyMin = 30, dailyMin = 60), rules.limitsFor(app))
+        assertAllowed(decide(rules, at(23, 14, 30), usage(minThisHour = 20, minToday = 20)))
+    }
+
+    @Test fun `a block covers the apps of its groups, including ones added later`() {
+        val group = AppGroup("g", "Social", setOf(other))
+        val rules = Rules(scheduledBlocks = listOf(block("09:00", "17:00").copy(apps = emptySet(), groups = setOf("g"))), groups = listOf(group))
+        assertBlocked(decide(rules, at(23, 10), pkg = other), BlockReason.Scheduled("b1", "Study"), at(23, 17))
+        assertAllowed(decide(rules, at(23, 10)))
+        val later = rules.copy(groups = listOf(group.copy(apps = setOf(other, app))))
+        assertBlocked(decide(later, at(23, 10)), BlockReason.Scheduled("b1", "Study"), at(23, 17))
+    }
 }

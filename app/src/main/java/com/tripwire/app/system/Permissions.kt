@@ -33,7 +33,7 @@ object Permissions {
         }
     }
 
-    /** Display over other apps: lets the block page open from the background. */
+    /** Display over other apps: draws the blur and block card over a blocked app. */
     fun canDrawOverlays(context: Context): Boolean = Settings.canDrawOverlays(context)
 
     fun hasNotifications(context: Context): Boolean =

@@ -3,6 +3,8 @@ package com.tripwire.app.ui.blocks
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -16,6 +18,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -48,7 +51,8 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import com.tripwire.app.core.policy.ScheduledBlock
 import com.tripwire.app.core.policy.ScheduledBlockValidator
 import com.tripwire.app.system.AppInfo
-import com.tripwire.app.ui.common.AppIcon
+import com.tripwire.app.core.policy.AppGroup
+import com.tripwire.app.ui.common.AppChipPicker
 import com.tripwire.app.ui.common.BlockText
 import com.tripwire.app.ui.common.TimePickerDialog
 import kotlinx.coroutines.launch
@@ -64,8 +68,8 @@ fun EditBlockScreen(blockId: String?, template: String?, onDone: () -> Unit, vm:
     var block by remember { mutableStateOf<ScheduledBlock?>(null) }
     LaunchedEffect(blockId, template) { if (block == null) block = vm.load(blockId, template) }
     val apps by produceState(emptyList<AppInfo>()) { value = vm.apps() }
+    val groups by produceState(emptyList<AppGroup>()) { value = vm.groups() }
     var picking by remember { mutableStateOf<String?>(null) } // "start" or "end"
-    var choosingApps by remember { mutableStateOf(false) }
     var confirmLong by remember { mutableStateOf<Duration?>(null) }
     var showErrors by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -98,17 +102,19 @@ fun EditBlockScreen(blockId: String?, template: String?, onDone: () -> Unit, vm:
         },
         snackbarHost = { SnackbarHost(snackbar) },
     ) { padding ->
-        Column(Modifier.padding(padding).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Column(Modifier.padding(padding).consumeWindowInsets(padding).imePadding().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             OutlinedTextField(value = b.name, onValueChange = { block = b.copy(name = it.take(40)) }, label = { Text("Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
 
-            OutlinedButton(onClick = { choosingApps = true }, modifier = Modifier.fillMaxWidth().height(48.dp)) {
-                Text(if (b.apps.isEmpty()) "Choose apps" else "Apps (${b.apps.size})")
-            }
-            if (b.apps.isNotEmpty()) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    b.apps.forEach { AppIcon(it, size = 28.dp) }
-                }
-            }
+            val covered = b.apps + groups.filter { it.id in b.groups }.flatMap { it.apps }
+            Text(if (covered.isEmpty()) "Choose apps or groups" else "Blocks ${BlockText.apps(covered.size)}", style = MaterialTheme.typography.labelLarge)
+            AppChipPicker(
+                apps = apps,
+                selected = b.apps,
+                onSelectedChange = { block = b.copy(apps = it) },
+                groups = groups,
+                selectedGroups = b.groups,
+                onGroupsChange = { block = b.copy(groups = it) },
+            )
 
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 TimeField("Start", b.start.toString(), Modifier.weight(1f)) { picking = "start" }
@@ -173,10 +179,6 @@ fun EditBlockScreen(blockId: String?, template: String?, onDone: () -> Unit, vm:
             dismissButton = { TextButton(onClick = { confirmLong = null }) { Text("Go back") } },
         )
     }
-
-    if (choosingApps) {
-        AppPickerDialog(apps, b.apps, onDismiss = { choosingApps = false }, onDone = { block = b.copy(apps = it); choosingApps = false })
-    }
 }
 
 @Composable
@@ -187,36 +189,12 @@ private fun TimeField(label: String, value: String, modifier: Modifier, onClick:
     }
 }
 
-@Composable
-private fun AppPickerDialog(apps: List<AppInfo>, initial: Set<String>, onDismiss: () -> Unit, onDone: (Set<String>) -> Unit) {
-    var selected by remember { mutableStateOf(initial) }
-    var query by remember { mutableStateOf("") }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Choose apps") },
-        text = {
-            Column {
-                OutlinedTextField(value = query, onValueChange = { query = it }, placeholder = { Text("Search") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                LazyColumn(Modifier.heightIn(max = 420.dp)) {
-                    items(apps.filter { query.isBlank() || it.label.contains(query, ignoreCase = true) }, key = { it.pkg }) { app ->
-                        val checked = app.pkg in selected
-                        ListItem(
-                            checked = checked,
-                            onCheckedChange = { selected = if (it) selected + app.pkg else selected - app.pkg },
-                            leadingContent = { AppIcon(app.pkg, size = 32.dp) },
-                            trailingContent = { Checkbox(checked = checked, onCheckedChange = null) },
-                        ) { Text(app.label) }
-                    }
-                }
-            }
-        },
-        confirmButton = { TextButton(onClick = { onDone(selected) }) { Text("Done (${selected.size})") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
-    )
-}
-
 private fun hours(d: Duration): String {
     val h = d.toHours()
     val m = d.toMinutes() % 60 // toMinutesPart() needs API 31
-    return if (m == 0L) "$h hours" else "$h h $m min"
+    return when {
+        m != 0L -> "$h h $m min"
+        h == 1L -> "1 hour"
+        else -> "$h hours"
+    }
 }

@@ -6,12 +6,12 @@ import java.time.Duration
  * User-adjustable timing for how blocks are enforced.
  *
  * Worst case, a blocked app can be used for [pollIntervalSec] + [blurInSec] seconds before
- * the solid block page covers it.
+ * the blur fully covers it.
  */
 data class WatchSettings(
     /** How often the watcher checks which app is in front while the screen is on. */
     val pollIntervalSec: Int = DEFAULT_POLL_SEC,
-    /** How long the blur-in takes before the solid block page. 0 shows the page instantly. */
+    /** How long the blur-in takes when a limit runs out during use. 0 blocks instantly. */
     val blurInSec: Int = DEFAULT_BLUR_SEC,
 ) {
     val pollInterval: Duration get() = Duration.ofSeconds(pollIntervalSec.toLong())

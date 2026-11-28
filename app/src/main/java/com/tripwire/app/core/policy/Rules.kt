@@ -12,6 +12,19 @@ data class AppLimits(
     val dailyMin: Int? = null,
     /** Max opens in each clock hour (1–60). */
     val hourlyOpens: Int? = null,
+) {
+    val isEmpty: Boolean get() = hourlyMin == null && dailyMin == null && hourlyOpens == null
+}
+
+/**
+ * A named set of apps. A group can have its own limits (applied to each app in it separately)
+ * and can be used in scheduled and manual blocks. An app can be in several groups.
+ */
+data class AppGroup(
+    val id: String,
+    val name: String,
+    val apps: Set<String>,
+    val limits: AppLimits = AppLimits(),
 )
 
 /** A repeating block between two times on chosen weekdays. End before start runs past midnight. */
@@ -23,6 +36,8 @@ data class ScheduledBlock(
     val start: LocalTime,
     val end: LocalTime,
     val days: Set<DayOfWeek>,
+    /** Groups whose apps are blocked too; follows later changes to those groups. */
+    val groups: Set<String> = emptySet(),
 )
 
 /** A one-off block started by the user that ends at a fixed instant. */
@@ -39,7 +54,28 @@ data class Rules(
     val apps: Map<String, AppLimits> = emptyMap(),
     val scheduledBlocks: List<ScheduledBlock> = emptyList(),
     val manualBlocks: List<ManualBlock> = emptyList(),
-)
+    val groups: List<AppGroup> = emptyList(),
+) {
+    /**
+     * The limits that apply to [pkg]. The app's own limits win if it has any. Otherwise each
+     * limit is the most generous one among the app's groups that set it.
+     */
+    fun limitsFor(pkg: String): AppLimits? {
+        apps[pkg]?.takeUnless { it.isEmpty }?.let { return it }
+        return groupLimitsFor(pkg)
+    }
+
+    /** What [pkg]'s groups alone would allow (ignoring its own limits), or null if none set limits. */
+    fun groupLimitsFor(pkg: String): AppLimits? {
+        val all = groups.filter { pkg in it.apps }.map { it.limits }
+        fun most(of: (AppLimits) -> Int?) = all.mapNotNull(of).maxOrNull()
+        return AppLimits(most { it.hourlyMin }, most { it.dailyMin }, most { it.hourlyOpens }).takeUnless { it.isEmpty }
+    }
+
+    /** Every app [block] covers: its own apps plus the current apps of its groups. */
+    fun appsOf(block: ScheduledBlock): Set<String> =
+        block.apps + groups.filter { it.id in block.groups }.flatMap { it.apps }
+}
 
 /** Usage of one app, as measured from Android usage events. */
 data class UsageSnapshot(

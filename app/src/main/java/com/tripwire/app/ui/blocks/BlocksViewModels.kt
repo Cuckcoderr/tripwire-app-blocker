@@ -2,6 +2,7 @@ package com.tripwire.app.ui.blocks
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.tripwire.app.core.policy.AppGroup
 import com.tripwire.app.core.policy.ScheduleEvaluator
 import com.tripwire.app.core.policy.ScheduledBlock
 import com.tripwire.app.core.policy.ScheduledBlockValidator
@@ -24,7 +25,14 @@ import java.time.ZonedDateTime
 import java.util.UUID
 import javax.inject.Inject
 
-data class BlockCard(val block: ScheduledBlock, val activeUntil: ZonedDateTime?, val pendingAt: ZonedDateTime?)
+data class BlockCard(
+    val block: ScheduledBlock,
+    val activeUntil: ZonedDateTime?,
+    val pendingAt: ZonedDateTime?,
+    /** Every app covered, including those of its groups. */
+    val apps: List<String>,
+    val groupNames: List<String>,
+)
 
 /** Starting points offered when adding a block. */
 enum class BlockTemplate(val label: String, val start: LocalTime, val end: LocalTime, val days: Set<DayOfWeek>) {
@@ -46,6 +54,8 @@ class BlocksViewModel @Inject constructor(private val rules: RulesRepository, pr
                 block = b,
                 activeUntil = if (b.enabled) ScheduleEvaluator.activeUntil(b, now) else null,
                 pendingAt = s.pending.filterIsInstance<PendingChange.Block>().firstOrNull { it.blockId == b.id }?.appliesAt,
+                apps = s.rules.appsOf(b).sorted(),
+                groupNames = s.rules.groups.filter { it.id in b.groups }.map { it.name },
             )
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
@@ -63,6 +73,8 @@ class BlocksViewModel @Inject constructor(private val rules: RulesRepository, pr
 class EditBlockViewModel @Inject constructor(private val rules: RulesRepository, private val installed: InstalledApps) : ViewModel() {
 
     suspend fun apps(): List<AppInfo> = installed.blockable()
+
+    suspend fun groups(): List<AppGroup> = rules.state.first().rules.groups.sortedBy { it.name.lowercase() }
 
     suspend fun load(blockId: String?, template: String?): ScheduledBlock {
         blockId?.let { id -> rules.state.first().rules.scheduledBlocks.firstOrNull { it.id == id }?.let { return it } }

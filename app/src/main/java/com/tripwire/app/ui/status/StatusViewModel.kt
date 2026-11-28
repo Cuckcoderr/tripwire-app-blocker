@@ -2,6 +2,7 @@ package com.tripwire.app.ui.status
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.tripwire.app.core.policy.AppGroup
 import com.tripwire.app.core.policy.BlockDecision
 import com.tripwire.app.core.policy.ManualBlock
 import com.tripwire.app.core.policy.PolicyEngine
@@ -35,7 +36,7 @@ data class StatusUi(
     val protectionOn: Boolean = true,
     val activeBlocks: List<ActiveBlock> = emptyList(),
     val apps: List<AppStatus> = emptyList(),
-    val blockNames: Map<String, Set<String>> = emptyMap(),
+    val groups: List<AppGroup> = emptyList(),
     val now: ZonedDateTime = ZonedDateTime.now(),
 )
 
@@ -73,7 +74,7 @@ class StatusViewModel @Inject constructor(
 
         val active = buildList {
             state.rules.scheduledBlocks.filter { it.enabled }.forEach { b ->
-                ScheduleEvaluator.activeUntil(b, now)?.let { add(ActiveBlock("${b.name} block", b.apps.toList(), it)) }
+                ScheduleEvaluator.activeUntil(b, now)?.let { add(ActiveBlock("${b.name} block", state.rules.appsOf(b).toList(), it)) }
             }
             state.rules.manualBlocks.forEach { add(ActiveBlock("Manual block", it.apps.toList(), it.endsAt)) }
         }.sortedBy { it.endsAt.toInstant() }
@@ -83,7 +84,7 @@ class StatusViewModel @Inject constructor(
             protectionOn = running,
             activeBlocks = active,
             apps = apps,
-            blockNames = state.rules.scheduledBlocks.associate { it.name to it.apps },
+            groups = state.rules.groups.sortedBy { it.name.lowercase() },
             now = now,
         )
     }

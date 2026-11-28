@@ -36,7 +36,10 @@ class UsageLedger(private val graceMs: Long = 10_000) {
     /** The app in front, or null (screen off, or nothing tracked yet). */
     var current: String? = null
         private set
-    private var currentSince = 0L
+
+    /** When [current] came to the front (epoch ms). */
+    var currentSince = 0L
+        private set
 
     /** Adds previously counted opens (e.g. loaded from storage). */
     fun restoreOpens(pkg: String, timestamps: Collection<Long>) {

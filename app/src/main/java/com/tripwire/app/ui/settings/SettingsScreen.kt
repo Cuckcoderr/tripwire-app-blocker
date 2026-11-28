@@ -14,6 +14,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ListItem
+import androidx.compose.material3.Switch
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -67,6 +68,7 @@ class SettingsViewModel @Inject constructor(private val rules: RulesRepository) 
     fun setWatch(settings: WatchSettings) = viewModelScope.launch { rules.edit { s, now -> ChangeGate.setWatch(s, settings, now) } }
     fun setDayStart(t: LocalTime) = viewModelScope.launch { rules.edit { s, now -> ChangeGate.setDayStart(s, t, now) } }
     fun setTheme(t: ThemeMode) = viewModelScope.launch { rules.edit { s, _ -> ChangeGate.setTheme(s, t) } }
+    fun setPauseAudio(on: Boolean) = viewModelScope.launch { rules.edit { s, _ -> ChangeGate.setPauseAudio(s, on) } }
 }
 
 @Composable
@@ -75,7 +77,7 @@ fun SettingsScreen(vm: SettingsViewModel = hiltViewModel()) {
     val s = state ?: return
     Column(Modifier.verticalScroll(rememberScrollState())) {
         Text("Settings", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(16.dp))
-        BlockingSection(s, vm::setWatch)
+        BlockingSection(s, vm::setWatch, vm::setPauseAudio)
         DayStartSection(s, vm::setDayStart)
         ThemeSection(s.theme, vm::setTheme)
         HealthSection()
@@ -88,7 +90,7 @@ fun SettingsScreen(vm: SettingsViewModel = hiltViewModel()) {
 }
 
 @Composable
-private fun BlockingSection(s: TripwireState, onChange: (WatchSettings) -> Unit) {
+private fun BlockingSection(s: TripwireState, onChange: (WatchSettings) -> Unit, onPauseAudio: (Boolean) -> Unit) {
     // Values shown follow the pending (target) values, so the slider doesn't jump back.
     val pendingPoll = s.pending.filterIsInstance<PendingChange.Watch>().firstOrNull { it.field == WatchField.POLL_INTERVAL }
     val pendingBlur = s.pending.filterIsInstance<PendingChange.Watch>().firstOrNull { it.field == WatchField.BLUR_IN }
@@ -110,18 +112,18 @@ private fun BlockingSection(s: TripwireState, onChange: (WatchSettings) -> Unit)
             Text("Short intervals use more battery.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         }
         Text(
-            if (target.blurInSec == 0) "Blur-in: off (block page appears at once)" else "Blur-in: ${target.blurInSec} s",
+            if (target.blurInSec == 0) "Blur-in: off (blocks at once)" else "Blur-in: ${target.blurInSec} s",
             style = MaterialTheme.typography.titleMedium,
             modifier = Modifier.padding(top = 12.dp),
         )
-        Text("How long the screen takes to blur into the block page.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("How long the blur takes when a limit runs out while you're using an app. Opening an app that's already blocked blurs in within a second.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         ValueSlider(
             value = blur,
             onValueChange = { blur = it.roundToInt().toFloat() },
             onValueChangeFinished = { onChange(target) },
             valueRange = WatchSettings.BLUR_RANGE_SEC.first.toFloat()..WatchSettings.BLUR_RANGE_SEC.last.toFloat(),
         )
-        Text("A blocked app may stay usable for up to ${target.worstCaseDelay.seconds} s.", style = MaterialTheme.typography.bodyMedium)
+        Text("A blocked app is fully covered within ${target.worstCaseDelay.seconds} s.", style = MaterialTheme.typography.bodyMedium)
         listOfNotNull(pendingPoll, pendingBlur).maxByOrNull { it.appliesAt.toInstant() }?.let {
             Text(
                 "Longer timings apply ${BlockText.relative(it.appliesAt, ZonedDateTime.now())}. Shorter ones apply right away.",
@@ -130,6 +132,14 @@ private fun BlockingSection(s: TripwireState, onChange: (WatchSettings) -> Unit)
             )
         }
     }
+    ListItem(
+        onClick = { onPauseAudio(!s.pauseAudio) },
+        supportingContent = {
+            Text("Once the blur is complete, the blocked app is asked to pause, like for a phone call. Other apps aren't affected. Most apps pause; some games keep playing.")
+        },
+        trailingContent = { Switch(checked = s.pauseAudio, onCheckedChange = onPauseAudio) },
+        modifier = Modifier.padding(top = 8.dp),
+    ) { Text("Pause sound") }
 }
 
 @Composable
@@ -214,7 +224,7 @@ private fun PrivacySection() {
     Column(Modifier.padding(horizontal = 16.dp)) {
         listOf(
             "Usage access" to "which app is open and for how long; never what's inside it",
-            "Display over other apps" to "only draws the blur and block page; can't see your screen",
+            "Display over other apps" to "only draws the blur and block card; can't see your screen",
             "Foreground service" to "keeps the watcher running",
             "Notifications" to "the \"Guarding apps\" notification only",
             "Start at boot" to "restarts the watcher after a reboot",

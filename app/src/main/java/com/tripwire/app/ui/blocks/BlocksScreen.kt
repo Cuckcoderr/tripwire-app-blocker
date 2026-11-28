@@ -109,9 +109,12 @@ private fun BlockCardView(card: BlockCard, onClick: () -> Unit, onToggle: (Boole
                     modifier = Modifier.semantics { contentDescription = "${b.name} block on" },
                 )
             }
+            if (card.groupNames.isNotEmpty()) {
+                Text("Groups: ${card.groupNames.joinToString()}", style = MaterialTheme.typography.bodySmall)
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                b.apps.take(6).forEach { AppIcon(it, size = 24.dp) }
-                if (b.apps.size > 6) Text("+${b.apps.size - 6}", style = MaterialTheme.typography.bodySmall)
+                card.apps.take(6).forEach { AppIcon(it, size = 24.dp) }
+                if (card.apps.size > 6) Text("+${card.apps.size - 6}", style = MaterialTheme.typography.bodySmall)
             }
             card.pendingAt?.let {
                 Text("Changes apply ${BlockText.relative(it, ZonedDateTime.now())}, when this run ends.", style = MaterialTheme.typography.bodySmall)

@@ -75,7 +75,7 @@ fun OnboardingScreen(onContinue: () -> Unit) {
             )
             PermissionCard(
                 title = "Display over other apps",
-                sees = "Nothing. It only lets the block page appear on top.",
+                sees = "Nothing. It only draws the blur and block card on top.",
                 cantSee = "Your screen.",
                 granted = overlay,
                 required = true,

@@ -38,7 +38,7 @@ object ScheduledBlockValidator {
         val errors = buildList {
             if (duration == null) add(Error.TwentyFourHours)
             if (block.days.isEmpty()) add(Error.NoDays)
-            if (block.apps.isEmpty()) add(Error.NoApps)
+            if (block.apps.isEmpty() && block.groups.isEmpty()) add(Error.NoApps)
         }
         return Result(errors, duration)
     }

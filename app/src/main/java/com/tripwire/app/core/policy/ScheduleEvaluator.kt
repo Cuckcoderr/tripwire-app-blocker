@@ -8,7 +8,7 @@ internal object ScheduleEvaluator {
     /** Scheduled and manual blocks covering [pkg] at [now], each with its end time. */
     fun activeBlocks(rules: Rules, pkg: String, now: ZonedDateTime): List<ActiveReason> {
         val scheduled = rules.scheduledBlocks
-            .filter { it.enabled && pkg in it.apps }
+            .filter { it.enabled && pkg in rules.appsOf(it) }
             .mapNotNull { block -> activeUntil(block, now)?.let { ActiveReason(BlockReason.Scheduled(block.id, block.name), it) } }
         val manual = rules.manualBlocks
             .filter { pkg in it.apps && now.isBefore(it.endsAt) }
@@ -19,7 +19,7 @@ internal object ScheduleEvaluator {
     /** The next start of any enabled scheduled block covering [pkg], within the next 8 days. */
     fun nextStart(rules: Rules, pkg: String, now: ZonedDateTime): ZonedDateTime? =
         rules.scheduledBlocks
-            .filter { it.enabled && pkg in it.apps && it.start != it.end }
+            .filter { it.enabled && it.start != it.end && pkg in rules.appsOf(it) }
             .mapNotNull { nextStart(it, now) }
             .minOrNull()
 

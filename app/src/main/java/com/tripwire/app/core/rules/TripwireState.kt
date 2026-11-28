@@ -1,5 +1,6 @@
 package com.tripwire.app.core.rules
 
+import com.tripwire.app.core.policy.AppGroup
 import com.tripwire.app.core.policy.AppLimits
 import com.tripwire.app.core.policy.Rules
 import com.tripwire.app.core.policy.ScheduledBlock
@@ -9,6 +10,7 @@ import java.time.ZonedDateTime
 
 enum class ThemeMode { SYSTEM, LIGHT, DARK }
 
+
 enum class LimitField { HOURLY_MIN, DAILY_MIN, HOURLY_OPENS }
 
 enum class WatchField { POLL_INTERVAL, BLUR_IN }
@@ -17,8 +19,11 @@ enum class WatchField { POLL_INTERVAL, BLUR_IN }
 sealed interface PendingChange {
     val appliesAt: ZonedDateTime
 
-    /** Set one limit of one app ([value] null removes it). */
-    data class Limit(val pkg: String, val field: LimitField, val value: Int?, override val appliesAt: ZonedDateTime) : PendingChange
+    /** Replace an app's own limits with [limits] (empty removes them). */
+    data class Limits(val pkg: String, val limits: AppLimits, override val appliesAt: ZonedDateTime) : PendingChange
+
+    /** Replace a group ([group] null deletes it). */
+    data class Group(val groupId: String, val group: AppGroup?, override val appliesAt: ZonedDateTime) : PendingChange
 
     /** Replace a scheduled block ([block] null deletes it). */
     data class Block(val blockId: String, val block: ScheduledBlock?, override val appliesAt: ZonedDateTime) : PendingChange
@@ -35,13 +40,16 @@ data class TripwireState(
     val rules: Rules = Rules(),
     val watch: WatchSettings = WatchSettings(),
     val theme: ThemeMode = ThemeMode.SYSTEM,
+    /** Ask the covered app to pause its sound once the blur is complete. */
+    val pauseAudio: Boolean = true,
     val pending: List<PendingChange> = emptyList(),
 ) {
-    /** Apps with at least one limit or included in at least one enabled or manual block. */
+    /** Apps with at least one limit (own or from a group) or in at least one enabled or manual block. */
     val guardedApps: Set<String>
         get() = buildSet {
             addAll(rules.apps.keys)
-            rules.scheduledBlocks.filter { it.enabled }.forEach { addAll(it.apps) }
+            rules.groups.filterNot { it.limits.isEmpty }.forEach { addAll(it.apps) }
+            rules.scheduledBlocks.filter { it.enabled }.forEach { addAll(rules.appsOf(it)) }
             rules.manualBlocks.forEach { addAll(it.apps) }
         }
 
@@ -60,5 +68,3 @@ internal fun AppLimits.with(field: LimitField, value: Int?): AppLimits = when (f
     LimitField.DAILY_MIN -> copy(dailyMin = value)
     LimitField.HOURLY_OPENS -> copy(hourlyOpens = value)
 }
-
-internal val AppLimits.isEmpty: Boolean get() = hourlyMin == null && dailyMin == null && hourlyOpens == null

@@ -1,10 +1,10 @@
 package com.tripwire.app.data.rules
 
+import com.tripwire.app.core.policy.AppGroup
 import com.tripwire.app.core.policy.AppLimits
 import com.tripwire.app.core.policy.ManualBlock
 import com.tripwire.app.core.policy.Rules
 import com.tripwire.app.core.policy.ScheduledBlock
-import com.tripwire.app.core.rules.LimitField
 import com.tripwire.app.core.rules.PendingChange
 import com.tripwire.app.core.rules.ThemeMode
 import com.tripwire.app.core.rules.TripwireState
@@ -28,14 +28,17 @@ class RulesDocumentTest {
             dayStart = LocalTime.of(3, 0),
             apps = mapOf("social" to AppLimits(15, 60, 4)),
             scheduledBlocks = listOf(
-                ScheduledBlock("b1", "Study", true, setOf("social", "video"), LocalTime.of(17, 0), LocalTime.of(21, 0), setOf(DayOfWeek.MONDAY, DayOfWeek.FRIDAY)),
+                ScheduledBlock("b1", "Study", true, setOf("social", "video"), LocalTime.of(17, 0), LocalTime.of(21, 0), setOf(DayOfWeek.MONDAY, DayOfWeek.FRIDAY), setOf("g1")),
             ),
             manualBlocks = listOf(ManualBlock("m1", setOf("social"), at)),
+            groups = listOf(AppGroup("g1", "Social", setOf("social", "video"), AppLimits(hourlyMin = 10))),
         ),
         watch = WatchSettings(3, 12),
         theme = ThemeMode.DARK,
+        pauseAudio = false,
         pending = listOf(
-            PendingChange.Limit("social", LimitField.DAILY_MIN, 90, at.plusHours(7)),
+            PendingChange.Limits("social", AppLimits(15, 90, 4), at.plusHours(7)),
+            PendingChange.Group("g1", AppGroup("g1", "Social", setOf("social"), AppLimits(dailyMin = 30)), at.plusHours(7)),
             PendingChange.Block("b1", null, at.plusHours(4)),
         ),
     )
@@ -62,6 +65,14 @@ class RulesDocumentTest {
         assertEquals(LocalTime.MIDNIGHT, s.rules.dayStart)
         assertEquals(30, s.watch.pollIntervalSec)
         assertEquals(ThemeMode.SYSTEM, s.theme)
+        assertEquals(true, s.pauseAudio)
         assertEquals(emptyList<ScheduledBlock>(), s.rules.scheduledBlocks)
+    }
+
+    @Test fun `an older one-limit pending change is read as the app's full target`() = runTest {
+        val json = """{"apps":{"a":{"hourlyMin":10,"dailyMin":60}},
+            "pendingChanges":[{"type":"limit","pkg":"a","field":"DAILY_MIN","value":90,"appliesAt":"2026-11-24T00:00+05:30[Asia/Kolkata]"}]}"""
+        val s = RulesSerializer.readFrom(ByteArrayInputStream(json.encodeToByteArray())).toDomain()
+        assertEquals(AppLimits(hourlyMin = 10, dailyMin = 90), (s.pending.single() as PendingChange.Limits).limits)
     }
 }

@@ -11,7 +11,7 @@
     <uses-permission
         android:name="android.permission.PACKAGE_USAGE_STATS"
         tools:ignore="ProtectedPermissions" />
-    <!-- Lets the block page open on top of other apps from the background. -->
+    <!-- Draws the blur and block card on top of a blocked app. -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <!-- Keeps the watcher running. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -77,14 +77,6 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-
-        <!-- The solid block page. Its own task, hidden from Recents. -->
-        <activity
-            android:name=".enforce.BlockActivity"
-            android:excludeFromRecents="true"
-            android:exported="false"
-            android:launchMode="singleTask"
-            android:taskAffinity="com.tripwire.app.block" />
 
         <service
             android:name=".service.WatchService"

@@ -24,6 +24,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.tripwire.app.ui.apps.AppLimitsScreen
 import com.tripwire.app.ui.apps.AppsScreen
+import com.tripwire.app.ui.apps.GroupScreen
 import com.tripwire.app.ui.blocks.BlocksScreen
 import com.tripwire.app.ui.blocks.EditBlockScreen
 import com.tripwire.app.ui.settings.SettingsScreen
@@ -35,6 +36,7 @@ import kotlinx.serialization.Serializable
 @Serializable object BlocksRoute
 @Serializable object SettingsRoute
 @Serializable data class AppLimitsRoute(val pkg: String)
+@Serializable data class GroupRoute(val groupId: String? = null)
 @Serializable data class EditBlockRoute(val blockId: String? = null, val template: String? = null)
 
 private data class Tab(val route: Any, val label: String, val icon: ImageVector)
@@ -42,12 +44,12 @@ private data class Tab(val route: Any, val label: String, val icon: ImageVector)
 @Suppress("DEPRECATION") // Icons.Filled.List: the auto-mirrored variant isn't in icons-core.
 private val tabs = listOf(
     Tab(StatusRoute, "Status", Icons.Filled.Home),
-    Tab(AppsRoute, "Apps", Icons.Filled.List),
+    Tab(AppsRoute, "App limits", Icons.Filled.List),
     Tab(BlocksRoute, "Blocks", Icons.Filled.DateRange),
     Tab(SettingsRoute, "Settings", Icons.Filled.Settings),
 )
 
-/** Four tabs (Status, Apps, Blocks, Settings) plus the detail screens. */
+/** Four tabs (Status, App limits, Blocks, Settings) plus the detail screens. */
 @Composable
 fun TripwireNavHost() {
     val nav = rememberNavController()
@@ -79,7 +81,7 @@ fun TripwireNavHost() {
     ) { padding ->
         NavHost(nav, startDestination = StatusRoute, modifier = Modifier.padding(padding)) {
             composable<StatusRoute> { StatusScreen() }
-            composable<AppsRoute> { AppsScreen(onOpen = { nav.navigate(AppLimitsRoute(it)) }) }
+            composable<AppsRoute> { AppsScreen(onOpen = { nav.navigate(AppLimitsRoute(it)) }, onGroup = { nav.navigate(GroupRoute(it)) }) }
             composable<BlocksRoute> {
                 BlocksScreen(
                     onEdit = { nav.navigate(EditBlockRoute(blockId = it)) },
@@ -87,6 +89,7 @@ fun TripwireNavHost() {
                 )
             }
             composable<SettingsRoute> { SettingsScreen() }
+            composable<GroupRoute> { GroupScreen(groupId = it.toRoute<GroupRoute>().groupId, onDone = { nav.popBackStack() }) }
             composable<AppLimitsRoute> { AppLimitsScreen(pkg = it.toRoute<AppLimitsRoute>().pkg, onBack = { nav.popBackStack() }) }
             composable<EditBlockRoute> {
                 val r = it.toRoute<EditBlockRoute>()

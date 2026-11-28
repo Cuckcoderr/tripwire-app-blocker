@@ -39,7 +39,7 @@ import javax.inject.Inject
 /**
  * Foreground service that runs the watch loop: every check interval (default 5 s) while the
  * screen is on, read new usage events, ask the policy engine about the app in front, and start
- * the gradual block if it's blocked. Sleeps while the screen is off and when nothing is guarded.
+ * the blur if it's blocked. Sleeps while the screen is off and when nothing is guarded.
  */
 @AndroidEntryPoint
 class WatchService : LifecycleService() {
@@ -77,6 +77,7 @@ class WatchService : LifecycleService() {
         _running.value = true
         WatchNotifications.clearRestore(this)
 
+        enforcer.onCheckNow = { wake.trySend(Unit) }
         lifecycleScope.launch { rules.state.collect { wake.trySend(Unit) } }
         lifecycleScope.launch(Dispatchers.Default) { loop() }
     }
@@ -89,6 +90,7 @@ class WatchService : LifecycleService() {
     override fun onDestroy() {
         _running.value = false
         runCatching { unregisterReceiver(screenReceiver) }
+        enforcer.onCheckNow = null
         enforcer.cancel()
         super.onDestroy()
     }
@@ -123,13 +125,21 @@ class WatchService : LifecycleService() {
             var nextMs = state.watch.pollInterval.toMillis()
             if (fg != null && fg in state.guardedApps) {
                 when (val d = engine.decide(state.rules, usage.snapshot(state, fg, now), fg, now)) {
-                    is BlockDecision.Blocked -> onMain { enforcer.enforce(lifecycleScope, fg, d, state.watch.blurIn, now) }
-                    is BlockDecision.Allowed -> d.nextCheckAt?.let {
-                        // Check again exactly when a limit runs out or a block starts.
-                        nextMs = minOf(nextMs, Duration.between(now, it).toMillis().coerceAtLeast(MIN_WAIT_MS))
+                    is BlockDecision.Blocked -> {
+                        val onArrival = usage.blockedOnArrival(state, fg, now)
+                        onMain { enforcer.enforce(lifecycleScope, fg, d, state.watch.blurIn, state.pauseAudio, onArrival) }
+                    }
+                    is BlockDecision.Allowed -> {
+                        onMain { enforcer.onAllowed(fg) }
+                        d.nextCheckAt?.let {
+                            // Check again exactly when a limit runs out or a block starts.
+                            nextMs = minOf(nextMs, Duration.between(now, it).toMillis().coerceAtLeast(MIN_WAIT_MS))
+                        }
                     }
                 }
             }
+            // While an app is covered, notice quickly when the user leaves it or the block ends.
+            if (enforcer.isActive) nextMs = minOf(nextMs, COVERED_TICK_MS)
             setText(statusText(state, now))
             withTimeoutOrNull(nextMs) { wake.receive() }
         }
@@ -156,6 +166,7 @@ class WatchService : LifecycleService() {
 
     companion object {
         private const val MIN_WAIT_MS = 250L
+        private const val COVERED_TICK_MS = 400L
 
         private val _running = MutableStateFlow(false)
 
