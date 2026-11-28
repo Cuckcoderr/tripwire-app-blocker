@@ -16,12 +16,14 @@ import android.provider.Settings
 object Permissions {
 
     /** Usage access: which app is in front, and for how long. */
+    // Both app-op checks are deprecated in recent SDKs but remain the documented way to read
+    // the Usage access grant, which has no runtime-permission API.
+    @Suppress("DEPRECATION")
     fun hasUsageAccess(context: Context): Boolean {
         val ops = context.getSystemService(AppOpsManager::class.java) ?: return false
         val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ops.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), context.packageName)
         } else {
-            @Suppress("DEPRECATION")
             ops.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), context.packageName)
         }
         return if (mode == AppOpsManager.MODE_DEFAULT) {

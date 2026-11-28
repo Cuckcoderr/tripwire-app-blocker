@@ -1,0 +1,225 @@
+package com.tripwire.app.ui.settings
+
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import com.tripwire.app.ui.common.ValueSlider
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewModelScope
+import com.tripwire.app.BuildConfig
+import com.tripwire.app.core.rules.ChangeGate
+import com.tripwire.app.core.rules.PendingChange
+import com.tripwire.app.core.rules.ThemeMode
+import com.tripwire.app.core.rules.TripwireState
+import com.tripwire.app.core.rules.WatchField
+import com.tripwire.app.core.settings.WatchSettings
+import com.tripwire.app.data.rules.RulesRepository
+import com.tripwire.app.service.WatchService
+import com.tripwire.app.system.Permissions
+import com.tripwire.app.ui.common.BlockText
+import com.tripwire.app.ui.common.SectionHeader
+import com.tripwire.app.ui.common.StatusChip
+import com.tripwire.app.ui.theme.StatusColors
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import java.time.LocalTime
+import java.time.ZonedDateTime
+import javax.inject.Inject
+import kotlin.math.roundToInt
+
+@HiltViewModel
+class SettingsViewModel @Inject constructor(private val rules: RulesRepository) : ViewModel() {
+
+    val state: StateFlow<TripwireState?> = rules.state.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    fun setWatch(settings: WatchSettings) = viewModelScope.launch { rules.edit { s, now -> ChangeGate.setWatch(s, settings, now) } }
+    fun setDayStart(t: LocalTime) = viewModelScope.launch { rules.edit { s, now -> ChangeGate.setDayStart(s, t, now) } }
+    fun setTheme(t: ThemeMode) = viewModelScope.launch { rules.edit { s, _ -> ChangeGate.setTheme(s, t) } }
+}
+
+@Composable
+fun SettingsScreen(vm: SettingsViewModel = hiltViewModel()) {
+    val state by vm.state.collectAsStateWithLifecycle()
+    val s = state ?: return
+    Column(Modifier.verticalScroll(rememberScrollState())) {
+        Text("Settings", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(16.dp))
+        BlockingSection(s, vm::setWatch)
+        DayStartSection(s, vm::setDayStart)
+        ThemeSection(s.theme, vm::setTheme)
+        HealthSection()
+        PrivacySection()
+        SectionHeader("About")
+        ListItem(supportingContent = { Text("Limits and blocks you set yourself. All data stays on this phone.") }) {
+            Text("Tripwire ${BuildConfig.VERSION_NAME}")
+        }
+    }
+}
+
+@Composable
+private fun BlockingSection(s: TripwireState, onChange: (WatchSettings) -> Unit) {
+    // Values shown follow the pending (target) values, so the slider doesn't jump back.
+    val pendingPoll = s.pending.filterIsInstance<PendingChange.Watch>().firstOrNull { it.field == WatchField.POLL_INTERVAL }
+    val pendingBlur = s.pending.filterIsInstance<PendingChange.Watch>().firstOrNull { it.field == WatchField.BLUR_IN }
+    var poll by remember(s.watch, pendingPoll) { mutableFloatStateOf((pendingPoll?.value ?: s.watch.pollIntervalSec).toFloat()) }
+    var blur by remember(s.watch, pendingBlur) { mutableFloatStateOf((pendingBlur?.value ?: s.watch.blurInSec).toFloat()) }
+    val target = WatchSettings(poll.roundToInt(), blur.roundToInt())
+
+    SectionHeader("Blocking")
+    Column(Modifier.padding(horizontal = 16.dp)) {
+        Text("Check interval: ${target.pollIntervalSec} s", style = MaterialTheme.typography.titleMedium)
+        Text("How often Tripwire checks which app is open.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        ValueSlider(
+            value = poll,
+            onValueChange = { poll = it.roundToInt().toFloat() },
+            onValueChangeFinished = { onChange(target) },
+            valueRange = WatchSettings.POLL_RANGE_SEC.first.toFloat()..WatchSettings.POLL_RANGE_SEC.last.toFloat(),
+        )
+        if (target.pollIntervalSec < 3) {
+            Text("Short intervals use more battery.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        }
+        Text(
+            if (target.blurInSec == 0) "Blur-in: off (block page appears at once)" else "Blur-in: ${target.blurInSec} s",
+            style = MaterialTheme.typography.titleMedium,
+            modifier = Modifier.padding(top = 12.dp),
+        )
+        Text("How long the screen takes to blur into the block page.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        ValueSlider(
+            value = blur,
+            onValueChange = { blur = it.roundToInt().toFloat() },
+            onValueChangeFinished = { onChange(target) },
+            valueRange = WatchSettings.BLUR_RANGE_SEC.first.toFloat()..WatchSettings.BLUR_RANGE_SEC.last.toFloat(),
+        )
+        Text("A blocked app may stay usable for up to ${target.worstCaseDelay.seconds} s.", style = MaterialTheme.typography.bodyMedium)
+        listOfNotNull(pendingPoll, pendingBlur).maxByOrNull { it.appliesAt.toInstant() }?.let {
+            Text(
+                "Longer timings apply ${BlockText.relative(it.appliesAt, ZonedDateTime.now())}. Shorter ones apply right away.",
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun DayStartSection(s: TripwireState, onChange: (LocalTime) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    val pending = s.pending.filterIsInstance<PendingChange.DayStart>().firstOrNull()
+    SectionHeader("Day")
+    Box {
+        ListItem(
+            onClick = { open = true },
+            supportingContent = {
+                Text(pending?.let { "Changes to ${it.value} ${BlockText.relative(it.appliesAt, ZonedDateTime.now())}" } ?: "Daily limits reset at this time.")
+            },
+        ) { Text("Day starts at ${s.rules.dayStart}") }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            // 00:00 to 06:00 in half-hour steps.
+            (0..12).map { LocalTime.of(it / 2, (it % 2) * 30) }.forEach { t ->
+                DropdownMenuItem(text = { Text(t.toString()) }, onClick = { open = false; onChange(t) })
+            }
+        }
+    }
+}
+
+@Composable
+private fun ThemeSection(theme: ThemeMode, onChange: (ThemeMode) -> Unit) {
+    SectionHeader("Theme")
+    val options = listOf(ThemeMode.SYSTEM to "System", ThemeMode.LIGHT to "Light", ThemeMode.DARK to "Dark")
+    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+        options.forEachIndexed { i, (mode, label) ->
+            SegmentedButton(
+                selected = theme == mode,
+                onClick = { onChange(mode) },
+                shape = SegmentedButtonDefaults.itemShape(i, options.size),
+            ) { Text(label) }
+        }
+    }
+}
+
+@Composable
+private fun HealthSection() {
+    val context = LocalContext.current
+    var refresh by remember { mutableIntStateOf(0) }
+    LifecycleResumeEffect(Unit) { refresh++; onPauseOrDispose { } }
+    val running by WatchService.running.collectAsStateWithLifecycle()
+    val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { refresh++ }
+
+    SectionHeader("Protection health")
+    HealthRow("Watcher", running, if (running) "Running" else "Stopped. Tap to restart.") { WatchService.start(context) }
+    HealthRow("Usage access", remember(refresh) { Permissions.hasUsageAccess(context) }, "Required") {
+        context.startActivity(Permissions.usageAccessIntent(context))
+    }
+    HealthRow("Display over other apps", remember(refresh) { Permissions.canDrawOverlays(context) }, "Required") {
+        context.startActivity(Permissions.overlayIntent(context))
+    }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        HealthRow("Notifications", remember(refresh) { Permissions.hasNotifications(context) }, "Recommended") {
+            notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+    HealthRow("Battery exemption", remember(refresh) { Permissions.isIgnoringBatteryOptimizations(context) }, "Recommended") {
+        context.startActivity(Permissions.batteryExemptionIntent(context))
+    }
+}
+
+@Composable
+private fun HealthRow(title: String, ok: Boolean, whenMissing: String, onFix: () -> Unit) {
+    ListItem(
+        onClick = onFix,
+        enabled = !ok,
+        supportingContent = if (ok) null else ({ Text(whenMissing) }),
+        trailingContent = { if (ok) StatusChip("OK", StatusColors.allowed) else StatusChip("Fix", StatusColors.blocked) },
+    ) { Text(title) }
+}
+
+@Composable
+private fun PrivacySection() {
+    SectionHeader("Privacy")
+    Column(Modifier.padding(horizontal = 16.dp)) {
+        listOf(
+            "Usage access" to "which app is open and for how long; never what's inside it",
+            "Display over other apps" to "only draws the blur and block page; can't see your screen",
+            "Foreground service" to "keeps the watcher running",
+            "Notifications" to "the \"Guarding apps\" notification only",
+            "Start at boot" to "restarts the watcher after a reboot",
+            "Battery exemption" to "keeps Android from stopping the watcher",
+        ).forEach { (p, what) -> Text("• $p: $what", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(vertical = 2.dp)) }
+        Text(
+            "Never requested: internet, accessibility, notification access, device admin, VPN.",
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.padding(top = 8.dp, bottom = 16.dp),
+        )
+    }
+}
