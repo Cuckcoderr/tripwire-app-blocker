@@ -29,27 +29,50 @@ the same way and you can carry on.
 
 ## Install
 
-Download the APK from the [Releases](https://github.com/Cuckcoderr/tripwire-app-blocker/releases)
-page and open it on your phone. You may need to allow installs from your browser or file manager.
+Tripwire needs Android 8.0 or later.
 
-Tripwire needs Android 8.0 or later. The real see-through blur is drawn by Android itself, so it
-needs Android 12 or later and a phone where window blur is turned on. Battery saver turns it off,
-and some phone makers ship it off. Then Tripwire draws a frosted cover in the app's colours
-instead, which fades in the same way. Settings > Blur shows which one your phone gets, has a
-Preview button, and explains how to turn the real blur on where the phone allows it.
+1. On your phone, open the [latest release](https://github.com/Cuckcoderr/tripwire-app-blocker/releases/latest)
+   and download **`tripwire-<version>.apk`**. The `-debug.apk` is a test build: don't install it
+   unless you're developing Tripwire.
+2. Open the downloaded file and tap **Install**. If Android asks, allow installs from your browser
+   or file manager.
+3. Open Tripwire and grant the permissions it asks for (see below).
 
-Android 13 and later block "Usage access" and "Display over other apps" for apps installed from an
-APK. When you tap Grant, Tripwire shows the steps to allow them: try the setting once in App info,
-tap ⋮ > Allow restricted settings, then grant both.
+**Updating:** install the newer `tripwire-<version>.apk` over the old one. Your limits and blocks
+are kept.
 
-On first launch it asks for:
+### Permissions
 
 | Permission | Why |
 |---|---|
-| Usage access | To see which app is open and for how long |
-| Display over other apps | To draw the blur and the block card |
-| Notifications | For the ongoing notification that shows the watcher is running |
+| Usage access (required) | To see which app is open and for how long |
+| Display over other apps (required) | To draw the blur and the block card |
+| Notifications (recommended) | For the ongoing notification that shows the watcher is running |
 | Battery exemption (recommended) | So Android doesn't stop the watcher |
+
+**"Restricted setting" on Android 13 and later:** Android blocks Usage access and Display over
+other apps for apps installed from an APK. When you tap Grant, Tripwire shows these steps with an
+animation:
+
+1. In Tripwire's App info, open **Advanced** (if you see it) and tap **Display over other apps**.
+   Android shows "Restricted setting". Tap **OK**.
+2. Back in App info, tap **⋮** at the top right.
+3. Tap **Allow restricted settings** and confirm with your PIN, pattern or fingerprint.
+4. Go back to Tripwire and tap **Grant** on both permissions. They turn on now.
+
+**Xiaomi, Redmi, POCO, OPPO, vivo, realme, OnePlus and Samsung phones** may stop Tripwire in the
+background. In App info, allow Autostart (or "Allow background activity") and set Battery to
+"No restrictions".
+
+### Blur
+
+The real see-through blur is drawn by Android itself, so it needs Android 12 or later and a phone
+with window blur turned on. Battery saver turns it off, and some phone makers ship it off. Then
+Tripwire draws a frosted cover in the app's colours instead, which fades in the same way.
+**Settings > Blur** shows which one your phone gets and has a Preview button. If your phone
+supports blur but has it off, it also explains how to turn it on: show Developer options (tap
+Build number 7 times in About phone), turn on "Allow window-level blurs", then you can turn
+Developer options off again.
 
 ## Build from source
 
