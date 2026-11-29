@@ -73,7 +73,7 @@ class BlockEnforcer @Inject constructor(
         cancel()
         this.scope = scope
         val o = BlockOverlay(context)
-        if (!o.show()) return
+        if (!o.show(apps.icon(pkg))) return
         overlay = o
         target = pkg
 

@@ -43,6 +43,12 @@ data class TripwireState(
     /** Ask the covered app to pause its sound once the blur is complete. */
     val pauseAudio: Boolean = true,
     val pending: List<PendingChange> = emptyList(),
+    /**
+     * When each limit of an app was first set, in epoch ms, per app and limit. A limit set where
+     * there was none only counts usage from that moment, so setting one never blocks at once.
+     * Kept by [ChangeGate.trackLimitStarts]; a limit with no entry counts its whole window.
+     */
+    val limitStarts: Map<String, Map<LimitField, Long>> = emptyMap(),
 ) {
     /** Apps with at least one limit (own or from a group) or in at least one enabled or manual block. */
     val guardedApps: Set<String>

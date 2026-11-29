@@ -12,9 +12,12 @@ the same way and you can carry on.
   that share one limit.
 - **Scheduled blocks:** block apps or groups at set times on chosen days, including overnight.
 - **Block now:** block apps right away for up to 12 hours. A manual block can't be ended early.
-- **Gradual blur:** the blocked app blurs in over a time you choose. Apps opened while already
-  blocked blur in within a second.
+- **Gradual blur:** the blocked app blurs in over a time you choose, and keeps running and
+  playing underneath. You can still use it for the first half of the blur-in. Apps opened while
+  already blocked blur in within a second.
 - **Pause sound:** once the blur is complete, the blocked app is asked to pause its audio.
+- **Fair start:** a limit you add counts only the use after you add it, so it never blocks at
+  once. Changing an existing limit still counts the whole hour or day.
 - **Loosening waits:** making a limit or block weaker while it's in force only applies later, so a
   moment of weakness can't undo it.
 
@@ -29,8 +32,15 @@ the same way and you can carry on.
 Download the APK from the [Releases](https://github.com/Cuckcoderr/tripwire-app-blocker/releases)
 page and open it on your phone. You may need to allow installs from your browser or file manager.
 
-Tripwire needs Android 8.0 or later. The blur effect needs Android 12 or later; older phones get a
-plain cover instead.
+Tripwire needs Android 8.0 or later. The real see-through blur is drawn by Android itself, so it
+needs Android 12 or later and a phone where window blur is turned on. Battery saver turns it off,
+and some phone makers ship it off. Then Tripwire draws a frosted cover in the app's colours
+instead, which fades in the same way. Settings > Blur shows which one your phone gets, has a
+Preview button, and explains how to turn the real blur on where the phone allows it.
+
+Android 13 and later block "Usage access" and "Display over other apps" for apps installed from an
+APK. When you tap Grant, Tripwire shows the steps to allow them: try the setting once in App info,
+tap ⋮ > Allow restricted settings, then grant both.
 
 On first launch it asks for:
 

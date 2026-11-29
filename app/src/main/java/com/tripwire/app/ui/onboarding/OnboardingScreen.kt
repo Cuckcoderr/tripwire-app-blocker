@@ -50,6 +50,8 @@ fun OnboardingScreen(onContinue: () -> Unit) {
     val overlay = remember(refresh) { Permissions.canDrawOverlays(context) }
     val notif = remember(refresh) { Permissions.hasNotifications(context) }
     val battery = remember(refresh) { Permissions.isIgnoringBatteryOptimizations(context) }
+    val guide = rememberPermissionGuide()
+    PermissionGuideHost(guide, context)
 
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(
@@ -71,7 +73,7 @@ fun OnboardingScreen(onContinue: () -> Unit) {
                 cantSee = "Anything inside apps.",
                 granted = usage,
                 required = true,
-                onGrant = { context.startActivity(Permissions.usageAccessIntent(context)) },
+                onGrant = { guide.grant(context, GuidedPermission.USAGE) },
             )
             PermissionCard(
                 title = "Display over other apps",
@@ -79,7 +81,7 @@ fun OnboardingScreen(onContinue: () -> Unit) {
                 cantSee = "Your screen.",
                 granted = overlay,
                 required = true,
-                onGrant = { context.startActivity(Permissions.overlayIntent(context)) },
+                onGrant = { guide.grant(context, GuidedPermission.OVERLAY) },
             )
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 PermissionCard(

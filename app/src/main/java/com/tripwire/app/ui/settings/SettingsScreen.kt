@@ -21,6 +21,9 @@ import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import com.tripwire.app.ui.common.ValueSlider
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.delay
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -44,9 +47,14 @@ import com.tripwire.app.core.rules.TripwireState
 import com.tripwire.app.core.rules.WatchField
 import com.tripwire.app.core.settings.WatchSettings
 import com.tripwire.app.data.rules.RulesRepository
+import com.tripwire.app.enforce.BlockOverlay
+import com.tripwire.app.enforce.BlurSupport
 import com.tripwire.app.service.WatchService
 import com.tripwire.app.system.Permissions
 import com.tripwire.app.ui.common.BlockText
+import com.tripwire.app.ui.onboarding.GuidedPermission
+import com.tripwire.app.ui.onboarding.PermissionGuideHost
+import com.tripwire.app.ui.onboarding.rememberPermissionGuide
 import com.tripwire.app.ui.common.SectionHeader
 import com.tripwire.app.ui.common.StatusChip
 import com.tripwire.app.ui.theme.StatusColors
@@ -132,6 +140,7 @@ private fun BlockingSection(s: TripwireState, onChange: (WatchSettings) -> Unit,
             )
         }
     }
+    BlurRow(blurInSec = target.blurInSec)
     ListItem(
         onClick = { onPauseAudio(!s.pauseAudio) },
         supportingContent = {
@@ -141,6 +150,53 @@ private fun BlockingSection(s: TripwireState, onChange: (WatchSettings) -> Unit,
         modifier = Modifier.padding(top = 8.dp),
     ) { Text("Pause sound") }
 }
+
+/** Whether the phone can draw the blur right now (and why not), with a preview over this screen. */
+@Composable
+private fun BlurRow(blurInSec: Int) {
+    val context = LocalContext.current
+    var refresh by remember { mutableIntStateOf(0) }
+    LifecycleResumeEffect(Unit) { refresh++; onPauseOrDispose { } }
+    val status = remember(refresh) { BlurSupport.status(context) }
+    val canPreview = remember(refresh) { Permissions.canDrawOverlays(context) }
+    val scope = rememberCoroutineScope()
+    var previewing by remember { mutableStateOf(false) }
+
+    ListItem(
+        supportingContent = {
+            Column {
+                Text(status.summary)
+                status.tip?.let { Text(it, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp)) }
+            }
+        },
+        trailingContent = {
+            TextButton(
+                enabled = canPreview && !previewing,
+                onClick = {
+                    previewing = true
+                    scope.launch {
+                        val o = BlockOverlay(context.applicationContext)
+                        try {
+                            if (o.show(runCatching { context.packageManager.getApplicationIcon(context.packageName) }.getOrNull())) {
+                                o.play(blurInSec.coerceIn(1, 5) * 1_000L)
+                                delay(PREVIEW_HOLD_MS)
+                                o.reverse(PREVIEW_OUT_MS)
+                            }
+                        } finally {
+                            o.dismiss()
+                            previewing = false
+                            refresh++
+                        }
+                    }
+                },
+            ) { Text("Preview") }
+        },
+        modifier = Modifier.padding(top = 8.dp),
+    ) { Text(if (status.isOn) "Blur: real blur" else "Blur: frosted cover") }
+}
+
+private const val PREVIEW_HOLD_MS = 1_500L
+private const val PREVIEW_OUT_MS = 1_200L
 
 @Composable
 private fun DayStartSection(s: TripwireState, onChange: (LocalTime) -> Unit) {
@@ -185,14 +241,16 @@ private fun HealthSection() {
     LifecycleResumeEffect(Unit) { refresh++; onPauseOrDispose { } }
     val running by WatchService.running.collectAsStateWithLifecycle()
     val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { refresh++ }
+    val guide = rememberPermissionGuide()
+    PermissionGuideHost(guide, context)
 
     SectionHeader("Protection health")
     HealthRow("Watcher", running, if (running) "Running" else "Stopped. Tap to restart.") { WatchService.start(context) }
     HealthRow("Usage access", remember(refresh) { Permissions.hasUsageAccess(context) }, "Required") {
-        context.startActivity(Permissions.usageAccessIntent(context))
+        guide.grant(context, GuidedPermission.USAGE)
     }
     HealthRow("Display over other apps", remember(refresh) { Permissions.canDrawOverlays(context) }, "Required") {
-        context.startActivity(Permissions.overlayIntent(context))
+        guide.grant(context, GuidedPermission.OVERLAY)
     }
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         HealthRow("Notifications", remember(refresh) { Permissions.hasNotifications(context) }, "Recommended") {

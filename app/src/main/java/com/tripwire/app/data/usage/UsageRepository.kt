@@ -4,6 +4,7 @@ import com.tripwire.app.core.policy.BlockDecision
 import com.tripwire.app.core.policy.PolicyEngine
 import com.tripwire.app.core.policy.TimeWindows
 import com.tripwire.app.core.policy.UsageSnapshot
+import com.tripwire.app.core.rules.LimitField
 import com.tripwire.app.core.rules.TripwireState
 import com.tripwire.app.core.usage.UsageLedger
 import com.tripwire.app.data.db.KvEntity
@@ -104,13 +105,20 @@ class UsageRepository @Inject constructor(
         return engine.decide(state.rules, snapshotOf(l, state, pkg, at), pkg, at) is BlockDecision.Blocked
     }
 
-    private fun snapshotOf(l: UsageLedger, state: TripwireState, pkg: String, now: ZonedDateTime): UsageSnapshot =
-        l.snapshot(
+    /** Usage that counts: a limit set during the hour or day ignores use from before it was set. */
+    private fun snapshotOf(l: UsageLedger, state: TripwireState, pkg: String, now: ZonedDateTime): UsageSnapshot {
+        val hourStart = TimeWindows.hourStart(now).toInstant().toEpochMilli()
+        val dayStart = TimeWindows.dayStart(now, state.rules.dayStart).toInstant().toEpochMilli()
+        val starts = state.limitStarts[pkg].orEmpty()
+        fun from(windowStart: Long, field: LimitField) = maxOf(windowStart, starts[field] ?: windowStart)
+        return l.snapshot(
             pkg,
             nowMs = now.toInstant().toEpochMilli(),
-            hourStartMs = TimeWindows.hourStart(now).toInstant().toEpochMilli(),
-            dayStartMs = TimeWindows.dayStart(now, state.rules.dayStart).toInstant().toEpochMilli(),
+            hourFromMs = from(hourStart, LimitField.HOURLY_MIN),
+            dayFromMs = from(dayStart, LimitField.DAILY_MIN),
+            opensFromMs = from(hourStart, LimitField.HOURLY_OPENS),
         )
+    }
 
     private companion object {
         const val KEY_COUNTED_THROUGH = "opens_counted_through"

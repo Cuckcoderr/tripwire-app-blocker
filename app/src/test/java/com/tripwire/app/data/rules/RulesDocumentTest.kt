@@ -5,6 +5,7 @@ import com.tripwire.app.core.policy.AppLimits
 import com.tripwire.app.core.policy.ManualBlock
 import com.tripwire.app.core.policy.Rules
 import com.tripwire.app.core.policy.ScheduledBlock
+import com.tripwire.app.core.rules.LimitField
 import com.tripwire.app.core.rules.PendingChange
 import com.tripwire.app.core.rules.ThemeMode
 import com.tripwire.app.core.rules.TripwireState
@@ -41,6 +42,7 @@ class RulesDocumentTest {
             PendingChange.Group("g1", AppGroup("g1", "Social", setOf("social"), AppLimits(dailyMin = 30)), at.plusHours(7)),
             PendingChange.Block("b1", null, at.plusHours(4)),
         ),
+        limitStarts = mapOf("social" to mapOf(LimitField.HOURLY_MIN to 1_000L, LimitField.HOURLY_OPENS to 2_000L)),
     )
 
     @Test fun `state survives a JSON round trip`() = runTest {

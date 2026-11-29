@@ -190,8 +190,38 @@ object ChangeGate {
                 is PendingChange.DayStart -> s.copy(rules = s.rules.copy(dayStart = change.value))
             }
         }
-        return s
+        return trackLimitStarts(state, s, now)
     }
+
+    /**
+     * Notes in [after] when each limit started, compared with [before]. A limit that is newly
+     * set (none of that kind applied to the app before, even if one was removed earlier) starts
+     * counting at [now], so usage before it doesn't count. Changing an existing limit, tighter
+     * or looser, keeps counting the whole hour or day. A removed limit forgets its start.
+     * Returns [after] itself if nothing changed.
+     */
+    fun trackLimitStarts(before: TripwireState, after: TripwireState, now: ZonedDateTime): TripwireState {
+        if (before.rules.apps == after.rules.apps && before.rules.groups == after.rules.groups && before.limitStarts == after.limitStarts) return after
+        val nowMs = now.toInstant().toEpochMilli()
+        val starts = after.limitStarts.toMutableMap()
+        for (pkg in before.rules.limitedApps() + after.rules.limitedApps() + after.limitStarts.keys) {
+            val old = before.rules.limitsFor(pkg)
+            val new = after.rules.limitsFor(pkg)
+            val app = starts[pkg].orEmpty().toMutableMap()
+            for (f in LimitField.entries) {
+                when {
+                    new?.get(f) == null -> app.remove(f)
+                    old?.get(f) == null -> app[f] = nowMs
+                }
+            }
+            if (app.isEmpty()) starts.remove(pkg) else starts[pkg] = app
+        }
+        return if (starts == after.limitStarts) after else after.copy(limitStarts = starts)
+    }
+
+    /** Apps with a limit of their own or from a group. */
+    private fun Rules.limitedApps(): Set<String> =
+        apps.keys + groups.filterNot { it.limits.isEmpty }.flatMap { it.apps }
 
     fun rangeOf(field: LimitField): IntRange = when (field) {
         LimitField.HOURLY_MIN -> HOURLY_MIN_RANGE

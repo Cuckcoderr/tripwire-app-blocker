@@ -19,7 +19,7 @@ class UsageLedgerTest {
         ledger.process(UsageEvent(ts, pkg, type), { it == app }, canCount) { _, _ -> blocked }?.let(counted::add)
     }
 
-    private fun snap(now: Long, hourStart: Long = 0, dayStart: Long = 0) = ledger.snapshot(app, now, hourStart, dayStart)
+    private fun snap(now: Long, hourStart: Long = 0, dayStart: Long = 0) = ledger.snapshot(app, now, hourFromMs = hourStart, dayFromMs = dayStart)
 
     @Test fun `foreground time includes closed and current sessions`() {
         feed(0, app, RESUMED)
@@ -98,6 +98,16 @@ class UsageLedgerTest {
         ledger.prune(cutoffMs = 2 * min)
         val s = snap(now = 3 * min)
         assertEquals(0, s.msThisHour)
+        assertEquals(0, s.opensThisHour)
+    }
+
+    @Test fun `usage before a limit's start doesn't count`() {
+        feed(0, app, RESUMED)                 // 10:00, used 15 min
+        feed(15 * min, other, RESUMED)
+        feed(40 * min, app, RESUMED)          // 10:40, limit set at 10:40
+        val s = ledger.snapshot(app, nowMs = 50 * min, hourFromMs = 40 * min, dayFromMs = 0, opensFromMs = 40 * min)
+        assertEquals(10 * min, s.msThisHour)
+        assertEquals(25 * min, s.msToday)
         assertEquals(0, s.opensThisHour)
     }
 }

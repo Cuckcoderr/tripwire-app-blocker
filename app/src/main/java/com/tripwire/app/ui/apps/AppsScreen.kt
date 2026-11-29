@@ -190,7 +190,7 @@ fun AppLimitsScreen(pkg: String, onBack: () -> Unit, vm: AppLimitsViewModel = hi
         Column(Modifier.padding(padding).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 AppIcon(pkg, size = 48.dp)
-                Text("Limits reset on their own: hourly at :00, daily at your day start.", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(start = 16.dp))
+                Text("Limits reset on their own: hourly at :00, daily at your day start. A new limit only counts use from when you set it; changing a limit counts the whole hour or day.", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(start = 16.dp))
             }
             LimitRows(limits) { draft = it }
 

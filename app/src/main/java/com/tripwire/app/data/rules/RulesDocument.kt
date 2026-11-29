@@ -30,6 +30,8 @@ data class RulesDocument(
     val manualBlocks: List<ManualBlockDto> = emptyList(),
     val pendingChanges: List<PendingChangeDto> = emptyList(),
     val groups: List<GroupDto> = emptyList(),
+    /** Per app, when each limit (by [LimitField] name) was first set, in epoch ms. */
+    val limitStarts: Map<String, Map<String, Long>> = emptyMap(),
 ) {
     companion object {
         const val CURRENT_SCHEMA = 1
@@ -106,6 +108,9 @@ fun RulesDocument.toDomain(): TripwireState {
         theme = enumOrNull<ThemeMode>(settings.theme) ?: ThemeMode.SYSTEM,
         pauseAudio = settings.pauseAudio,
         pending = pendingChanges.mapNotNull { it.toDomain(appLimits) },
+        limitStarts = limitStarts
+            .mapValues { (_, m) -> m.mapNotNull { (f, ms) -> enumOrNull<LimitField>(f)?.let { it to ms } }.toMap() }
+            .filterValues { it.isNotEmpty() },
     )
 }
 
@@ -122,6 +127,7 @@ fun TripwireState.toDocument(): RulesDocument = RulesDocument(
     manualBlocks = rules.manualBlocks.map { ManualBlockDto(it.id, it.apps.sorted(), it.endsAt.toString()) },
     pendingChanges = pending.map { it.toDto() },
     groups = rules.groups.map { GroupDto(it.id, it.name, it.apps.sorted(), it.limits.toDto()) },
+    limitStarts = limitStarts.mapValues { (_, m) -> m.mapKeys { it.key.name } },
 )
 
 private fun AppLimitsDto.toDomain() = AppLimits(hourlyMin, dailyMin, hourlyOpens)

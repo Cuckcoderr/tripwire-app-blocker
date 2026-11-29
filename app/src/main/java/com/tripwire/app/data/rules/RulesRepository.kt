@@ -38,7 +38,8 @@ class RulesRepository @Inject constructor(
         var result: Edit? = null
         store.updateData { doc ->
             val now = time.now()
-            val edit = change(ChangeGate.applyDue(doc.toDomain(), now), now)
+            val before = ChangeGate.applyDue(doc.toDomain(), now)
+            val edit = change(before, now).let { it.copy(state = ChangeGate.trackLimitStarts(before, it.state, now)) }
             result = edit
             edit.state.toDocument()
         }

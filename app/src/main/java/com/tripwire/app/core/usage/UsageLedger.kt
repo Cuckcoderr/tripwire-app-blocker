@@ -73,8 +73,12 @@ class UsageLedger(private val graceMs: Long = 10_000) {
         return null
     }
 
-    /** Usage of [pkg] up to [nowMs], for the hour and day starting at the given instants. */
-    fun snapshot(pkg: String, nowMs: Long, hourStartMs: Long, dayStartMs: Long): UsageSnapshot {
+    /**
+     * Usage of [pkg] up to [nowMs]: time in front since [hourFromMs] and since [dayFromMs], and
+     * opens since [opensFromMs]. These are the hour and day starts, or later when a limit was
+     * set during the hour or day, so earlier use doesn't count against it.
+     */
+    fun snapshot(pkg: String, nowMs: Long, hourFromMs: Long, dayFromMs: Long, opensFromMs: Long = hourFromMs): UsageSnapshot {
         val inFront = current == pkg
         fun foreground(from: Long): Long {
             val closed = sessions[pkg].orEmpty().sumOf { overlap(it.start, it.end, from, nowMs) }
@@ -82,8 +86,8 @@ class UsageLedger(private val graceMs: Long = 10_000) {
         }
         // The open that started the session being decided doesn't count against it.
         val excluded = if (inFront) sessionOpen[pkg] else null
-        val opensThisHour = opens[pkg].orEmpty().count { it in hourStartMs..nowMs && it != excluded }
-        return UsageSnapshot(pkg, foreground(hourStartMs), foreground(dayStartMs), opensThisHour)
+        val opensThisHour = opens[pkg].orEmpty().count { it in opensFromMs..nowMs && it != excluded }
+        return UsageSnapshot(pkg, foreground(hourFromMs), foreground(dayFromMs), opensThisHour)
     }
 
     /** Forgets sessions and opens that ended before [cutoffMs]. */

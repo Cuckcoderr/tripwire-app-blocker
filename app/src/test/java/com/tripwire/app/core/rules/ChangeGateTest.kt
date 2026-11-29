@@ -171,4 +171,42 @@ class ChangeGateTest {
     @Test fun `applyDue returns the same state when nothing is due`() {
         assertTrue(ChangeGate.applyDue(base, at(23, 9)) === base)
     }
+
+    // --- Limit starts ------------------------------------------------------------------------
+
+    private fun ms(t: ZonedDateTime) = t.toInstant().toEpochMilli()
+
+    @Test fun `a newly set limit starts counting now`() {
+        val now = at(23, 10, 40)
+        val after = ChangeGate.setAppLimits(TripwireState(), app, AppLimits(hourlyMin = 15), now, appBlocked = false).state
+        val s = ChangeGate.trackLimitStarts(TripwireState(), after, now)
+        assertEquals(mapOf(LimitField.HOURLY_MIN to ms(now)), s.limitStarts[app])
+    }
+
+    @Test fun `changing an existing limit keeps its start, adding another kind starts that one`() {
+        val first = at(23, 9)
+        val s1 = ChangeGate.trackLimitStarts(TripwireState(), ChangeGate.setAppLimits(TripwireState(), app, AppLimits(hourlyMin = 15), first, false).state, first)
+        val later = at(23, 10)
+        val s2 = ChangeGate.trackLimitStarts(s1, ChangeGate.setAppLimits(s1, app, AppLimits(hourlyMin = 10, dailyMin = 60), later, false).state, later)
+        assertEquals(mapOf(LimitField.HOURLY_MIN to ms(first), LimitField.DAILY_MIN to ms(later)), s2.limitStarts[app])
+    }
+
+    @Test fun `turning a limit off and on again starts it afresh`() {
+        val first = at(23, 9)
+        val s1 = ChangeGate.trackLimitStarts(TripwireState(), ChangeGate.setAppLimits(TripwireState(), app, AppLimits(dailyMin = 60), first, false).state, first)
+        val off = ChangeGate.trackLimitStarts(s1, ChangeGate.setAppLimits(s1, app, AppLimits(), at(23, 10), false).state, at(23, 10))
+        assertNull(off.limitStarts[app])
+        val again = at(25, 12)
+        val on = ChangeGate.trackLimitStarts(off, ChangeGate.setAppLimits(off, app, AppLimits(dailyMin = 60), again, false).state, again)
+        assertEquals(mapOf(LimitField.DAILY_MIN to ms(again)), on.limitStarts[app])
+    }
+
+    @Test fun `joining a group with limits starts them`() {
+        val now = at(23, 11)
+        val before = TripwireState(rules = Rules(groups = listOf(social.copy(apps = setOf("video")))))
+        val after = ChangeGate.saveGroup(before, social, now, emptySet()).state
+        val s = ChangeGate.trackLimitStarts(before, after, now)
+        assertEquals(mapOf(LimitField.HOURLY_MIN to ms(now)), s.limitStarts[app])
+        assertNull(s.limitStarts["video"]) // already limited by the group
+    }
 }
