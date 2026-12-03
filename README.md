@@ -38,8 +38,9 @@ Tripwire needs Android 8.0 or later.
    or file manager.
 3. Open Tripwire and grant the permissions it asks for (see below).
 
-**Updating:** install the newer `tripwire-<version>.apk` over the old one. Your limits and blocks
-are kept.
+**Updating:** open the newer `tripwire-<version>.apk` and tap **Update** while Tripwire is still
+installed. Your settings, app limits, groups, and blocks carry over. Uninstalling Tripwire erases
+its locally saved data.
 
 ### Permissions
 

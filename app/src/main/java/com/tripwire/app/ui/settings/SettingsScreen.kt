@@ -102,9 +102,13 @@ private fun BlockingSection(s: TripwireState, onChange: (WatchSettings) -> Unit,
     // Values shown follow the pending (target) values, so the slider doesn't jump back.
     val pendingPoll = s.pending.filterIsInstance<PendingChange.Watch>().firstOrNull { it.field == WatchField.POLL_INTERVAL }
     val pendingBlur = s.pending.filterIsInstance<PendingChange.Watch>().firstOrNull { it.field == WatchField.BLUR_IN }
-    var poll by remember(s.watch, pendingPoll) { mutableFloatStateOf((pendingPoll?.value ?: s.watch.pollIntervalSec).toFloat()) }
-    var blur by remember(s.watch, pendingBlur) { mutableFloatStateOf((pendingBlur?.value ?: s.watch.blurInSec).toFloat()) }
+    val savedPoll = pendingPoll?.value ?: s.watch.pollIntervalSec
+    val savedBlur = pendingBlur?.value ?: s.watch.blurInSec
+    var poll by remember(savedPoll) { mutableFloatStateOf(savedPoll.toFloat()) }
+    var blur by remember(savedBlur) { mutableFloatStateOf(savedBlur.toFloat()) }
     val target = WatchSettings(poll.roundToInt(), blur.roundToInt())
+    // A tap can finish before recomposition, so save the latest slider values.
+    val saveTimings = { onChange(WatchSettings(poll.roundToInt(), blur.roundToInt())) }
 
     SectionHeader("Blocking")
     Column(Modifier.padding(horizontal = 16.dp)) {
@@ -113,7 +117,7 @@ private fun BlockingSection(s: TripwireState, onChange: (WatchSettings) -> Unit,
         ValueSlider(
             value = poll,
             onValueChange = { poll = it.roundToInt().toFloat() },
-            onValueChangeFinished = { onChange(target) },
+            onValueChangeFinished = saveTimings,
             valueRange = WatchSettings.POLL_RANGE_SEC.first.toFloat()..WatchSettings.POLL_RANGE_SEC.last.toFloat(),
         )
         if (target.pollIntervalSec < 3) {
@@ -128,7 +132,7 @@ private fun BlockingSection(s: TripwireState, onChange: (WatchSettings) -> Unit,
         ValueSlider(
             value = blur,
             onValueChange = { blur = it.roundToInt().toFloat() },
-            onValueChangeFinished = { onChange(target) },
+            onValueChangeFinished = saveTimings,
             valueRange = WatchSettings.BLUR_RANGE_SEC.first.toFloat()..WatchSettings.BLUR_RANGE_SEC.last.toFloat(),
         )
         Text("A blocked app is fully covered within ${target.worstCaseDelay.seconds} s.", style = MaterialTheme.typography.bodyMedium)
