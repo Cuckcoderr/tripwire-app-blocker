@@ -3,25 +3,31 @@ package com.tripwire.app.data.usage
 import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.content.Context
+import com.tripwire.app.service.ProtectionHealth
+import com.tripwire.app.system.InteractiveDisplay
 import com.tripwire.app.core.usage.UsageEvent
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 
 /** Source of foreground/background events. Needs the Usage access permission. */
 fun interface UsageEventSource {
-    /** Events with timestamps in [fromMs, toMs), in time order. Empty without permission. */
-    fun events(fromMs: Long, toMs: Long): List<UsageEvent>
+    /** Events in [fromMs, toMs), or null when the query is skipped or unavailable. */
+    fun events(fromMs: Long, toMs: Long): List<UsageEvent>?
 }
 
 class AndroidUsageEventSource @Inject constructor(
     @ApplicationContext private val context: Context,
+    private val display: InteractiveDisplay,
 ) : UsageEventSource {
 
-    override fun events(fromMs: Long, toMs: Long): List<UsageEvent> {
+    override fun events(fromMs: Long, toMs: Long): List<UsageEvent>? {
         if (toMs <= fromMs) return emptyList()
-        val usm = context.getSystemService(UsageStatsManager::class.java) ?: return emptyList()
+        val usm = context.getSystemService(UsageStatsManager::class.java)
         val result = mutableListOf<UsageEvent>()
-        val raw = runCatching { usm.queryEvents(fromMs, toMs) }.getOrNull() ?: return emptyList()
+        if (!display.isOn()) return null
+        val raw = runCatching { usm?.queryEvents(fromMs, toMs) }.getOrNull()
+        ProtectionHealth.usageUnavailable.value = raw == null
+        if (raw == null) return null
         val e = UsageEvents.Event()
         while (raw.hasNextEvent()) {
             raw.getNextEvent(e)

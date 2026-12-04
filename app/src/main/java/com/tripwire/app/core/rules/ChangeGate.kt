@@ -187,7 +187,9 @@ object ChangeGate {
                     s.copy(rules = s.rules.copy(scheduledBlocks = blocks))
                 }
                 is PendingChange.Watch -> s.copy(watch = s.watch.with(change.field, change.value))
-                is PendingChange.DayStart -> s.copy(rules = s.rules.copy(dayStart = change.value))
+                is PendingChange.DayStart -> s.copy(
+                    rules = s.rules.copy(dayStart = change.value, dayStartChangedAt = change.appliesAt.toInstant()),
+                )
             }
         }
         return trackLimitStarts(state, s, now)

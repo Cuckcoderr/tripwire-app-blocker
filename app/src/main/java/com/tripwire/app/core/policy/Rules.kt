@@ -1,6 +1,7 @@
 package com.tripwire.app.core.policy
 
 import java.time.DayOfWeek
+import java.time.Instant
 import java.time.LocalTime
 import java.time.ZonedDateTime
 
@@ -55,6 +56,8 @@ data class Rules(
     val scheduledBlocks: List<ScheduledBlock> = emptyList(),
     val manualBlocks: List<ManualBlock> = emptyList(),
     val groups: List<AppGroup> = emptyList(),
+    /** The last reset when a pending day-start change took effect. */
+    val dayStartChangedAt: Instant? = null,
 ) {
     /**
      * The limits that apply to [pkg]. The app's own limits win if it has any. Otherwise each

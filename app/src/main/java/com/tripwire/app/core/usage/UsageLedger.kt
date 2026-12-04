@@ -32,14 +32,13 @@ class UsageLedger(private val graceMs: Long = 10_000) {
     private val opens = mutableMapOf<String, MutableList<Long>>()
     private val lastLeft = mutableMapOf<String, Long>()
     private val sessionOpen = mutableMapOf<String, Long>()
+    private val visibleSince = mutableMapOf<String, Long>()
 
     /** The app in front, or null (screen off, or nothing tracked yet). */
     var current: String? = null
         private set
 
-    /** When [current] came to the front (epoch ms). */
-    var currentSince = 0L
-        private set
+    fun visibleSince(pkg: String): Long? = visibleSince[pkg]
 
     /** Adds previously counted opens (e.g. loaded from storage). */
     fun restoreOpens(pkg: String, timestamps: Collection<Long>) {
@@ -58,19 +57,38 @@ class UsageLedger(private val graceMs: Long = 10_000) {
         event: UsageEvent,
         isGuarded: (String) -> Boolean,
         canCount: Boolean,
+        trackForeground: Boolean = true,
         isBlockedAt: (pkg: String, ts: Long) -> Boolean,
     ): Long? {
         when (event.type) {
             UsageEvent.Type.RESUMED -> {
                 val pkg = event.pkg ?: return null
                 if (current == pkg) return null
-                leave(event.ts)
-                return enter(pkg, event.ts, isGuarded, canCount, isBlockedAt)
+                if (trackForeground) current?.let { leave(it, event.ts) }
+                current = pkg
+                return if (trackForeground) enter(pkg, event.ts, isGuarded, canCount, isBlockedAt) else null
             }
-            UsageEvent.Type.PAUSED -> if (event.pkg != null && current == event.pkg) leave(event.ts)
-            UsageEvent.Type.SCREEN_OFF -> leave(event.ts)
+            UsageEvent.Type.PAUSED -> if (event.pkg != null && current == event.pkg) {
+                if (trackForeground) leave(event.pkg, event.ts)
+                current = null
+            }
+            UsageEvent.Type.SCREEN_OFF -> {
+                visibleSince.keys.toList().forEach { leave(it, event.ts) }
+                current = null
+            }
         }
         return null
+    }
+
+    /** Reconcile simultaneous windows by package, preserving sessions that stayed visible. */
+    fun updateVisible(
+        apps: Set<String>,
+        nowMs: Long,
+        isGuarded: (String) -> Boolean,
+        isBlockedAt: (String, Long) -> Boolean,
+    ): List<String> {
+        (visibleSince.keys - apps).forEach { leave(it, nowMs) }
+        return (apps - visibleSince.keys).filter { enter(it, nowMs, isGuarded, true, isBlockedAt) != null }
     }
 
     /**
@@ -79,13 +97,13 @@ class UsageLedger(private val graceMs: Long = 10_000) {
      * set during the hour or day, so earlier use doesn't count against it.
      */
     fun snapshot(pkg: String, nowMs: Long, hourFromMs: Long, dayFromMs: Long, opensFromMs: Long = hourFromMs): UsageSnapshot {
-        val inFront = current == pkg
+        val since = visibleSince[pkg]
         fun foreground(from: Long): Long {
             val closed = sessions[pkg].orEmpty().sumOf { overlap(it.start, it.end, from, nowMs) }
-            return closed + if (inFront) overlap(currentSince, nowMs, from, nowMs) else 0
+            return closed + if (since != null) overlap(since, nowMs, from, nowMs) else 0
         }
         // The open that started the session being decided doesn't count against it.
-        val excluded = if (inFront) sessionOpen[pkg] else null
+        val excluded = if (since != null) sessionOpen[pkg] else null
         val opensThisHour = opens[pkg].orEmpty().count { it in opensFromMs..nowMs && it != excluded }
         return UsageSnapshot(pkg, foreground(hourFromMs), foreground(dayFromMs), opensThisHour)
     }
@@ -98,11 +116,10 @@ class UsageLedger(private val graceMs: Long = 10_000) {
         opens.values.removeAll { it.isEmpty() }
     }
 
-    private fun leave(ts: Long) {
-        val pkg = current ?: return
-        if (ts > currentSince) sessions.getOrPut(pkg) { mutableListOf() }.add(Interval(currentSince, ts))
+    private fun leave(pkg: String, ts: Long) {
+        val since = visibleSince.remove(pkg) ?: return
+        if (ts > since) sessions.getOrPut(pkg) { mutableListOf() }.add(Interval(since, ts))
         lastLeft[pkg] = ts
-        current = null
     }
 
     private fun enter(
@@ -127,8 +144,7 @@ class UsageLedger(private val graceMs: Long = 10_000) {
                 if (canCount || opens[pkg]?.contains(ts) == true) sessionOpen[pkg] = ts
             }
         }
-        current = pkg
-        currentSince = ts
+        visibleSince[pkg] = ts
         return counted
     }
 

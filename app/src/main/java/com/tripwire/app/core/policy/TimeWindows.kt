@@ -1,6 +1,7 @@
 package com.tripwire.app.core.policy
 
 import java.time.LocalDate
+import java.time.Instant
 import java.time.LocalTime
 import java.time.ZonedDateTime
 import java.time.temporal.ChronoUnit
@@ -15,9 +16,11 @@ object TimeWindows {
     fun nextHour(now: ZonedDateTime): ZonedDateTime = hourStart(now).plusHours(1)
 
     /** The start of the "day" containing [now]. With a 03:00 day start, 01:00 belongs to yesterday. */
-    fun dayStart(now: ZonedDateTime, dayStart: LocalTime): ZonedDateTime {
+    fun dayStart(now: ZonedDateTime, dayStart: LocalTime, changedAt: Instant? = null): ZonedDateTime {
         val today = at(now, now.toLocalDate(), dayStart)
-        return if (now.isBefore(today)) at(now, now.toLocalDate().minusDays(1), dayStart) else today
+        val start = if (now.isBefore(today)) at(now, now.toLocalDate().minusDays(1), dayStart) else today
+        val transition = changedAt?.atZone(now.zone)
+        return if (transition != null && transition.isAfter(start) && !transition.isAfter(now)) transition else start
     }
 
     /** The next day start after [now]. */

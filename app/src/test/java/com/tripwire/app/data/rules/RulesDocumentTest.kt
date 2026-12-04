@@ -27,6 +27,7 @@ class RulesDocumentTest {
     private val state = TripwireState(
         rules = Rules(
             dayStart = LocalTime.of(3, 0),
+            dayStartChangedAt = at.minusDays(1).toInstant(),
             apps = mapOf("social" to AppLimits(15, 60, 4)),
             scheduledBlocks = listOf(
                 ScheduledBlock("b1", "Study", true, setOf("social", "video"), LocalTime.of(17, 0), LocalTime.of(21, 0), setOf(DayOfWeek.MONDAY, DayOfWeek.FRIDAY), setOf("g1")),

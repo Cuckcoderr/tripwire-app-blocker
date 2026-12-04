@@ -14,6 +14,7 @@ import com.tripwire.app.core.settings.WatchSettings
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import java.time.DayOfWeek
+import java.time.Instant
 import java.time.LocalTime
 import java.time.ZonedDateTime
 
@@ -45,6 +46,7 @@ data class SettingsDto(
     val pollIntervalSec: Int = WatchSettings.DEFAULT_POLL_SEC,
     val blurInSec: Int = WatchSettings.DEFAULT_BLUR_SEC,
     val pauseAudio: Boolean = true,
+    val dayStartChangedAtMs: Long? = null,
 )
 
 @Serializable
@@ -99,6 +101,7 @@ fun RulesDocument.toDomain(): TripwireState {
     return TripwireState(
         rules = Rules(
             dayStart = parseTime(settings.dayStart) ?: LocalTime.MIDNIGHT,
+            dayStartChangedAt = settings.dayStartChangedAtMs?.let(Instant::ofEpochMilli),
             apps = appLimits,
             scheduledBlocks = scheduledBlocks.mapNotNull { it.toDomain() },
             manualBlocks = manualBlocks.mapNotNull { m -> parseZoned(m.endsAt)?.let { ManualBlock(m.id, m.apps.toSet(), it) } },
@@ -117,6 +120,7 @@ fun RulesDocument.toDomain(): TripwireState {
 fun TripwireState.toDocument(): RulesDocument = RulesDocument(
     settings = SettingsDto(
         dayStart = rules.dayStart.toString(),
+        dayStartChangedAtMs = rules.dayStartChangedAt?.toEpochMilli(),
         theme = theme.name,
         pollIntervalSec = watch.pollIntervalSec,
         blurInSec = watch.blurInSec,

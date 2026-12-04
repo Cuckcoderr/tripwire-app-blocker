@@ -13,6 +13,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.Switch
 import androidx.compose.material3.MaterialTheme
@@ -50,6 +51,7 @@ import com.tripwire.app.data.rules.RulesRepository
 import com.tripwire.app.enforce.BlockOverlay
 import com.tripwire.app.enforce.BlurSupport
 import com.tripwire.app.service.WatchService
+import com.tripwire.app.service.ProtectionHealth
 import com.tripwire.app.system.Permissions
 import com.tripwire.app.ui.common.BlockText
 import com.tripwire.app.ui.onboarding.GuidedPermission
@@ -86,6 +88,7 @@ fun SettingsScreen(vm: SettingsViewModel = hiltViewModel()) {
     Column(Modifier.verticalScroll(rememberScrollState())) {
         Text("Settings", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(16.dp))
         BlockingSection(s, vm::setWatch, vm::setPauseAudio)
+        WindowBlockingSection()
         DayStartSection(s, vm::setDayStart)
         ThemeSection(s.theme, vm::setTheme)
         HealthSection()
@@ -94,6 +97,53 @@ fun SettingsScreen(vm: SettingsViewModel = hiltViewModel()) {
         ListItem(supportingContent = { Text("Limits and blocks you set yourself. All data stays on this phone.") }) {
             Text("Tripwire ${BuildConfig.VERSION_NAME}")
         }
+    }
+}
+
+@Composable
+private fun WindowBlockingSection() {
+    val context = LocalContext.current
+    var enabled by remember { mutableStateOf(Permissions.windowBlockingEnabled(context)) }
+    var showDisclosure by remember { mutableStateOf(false) }
+    LifecycleResumeEffect(Unit) {
+        enabled = Permissions.windowBlockingEnabled(context)
+        onPauseOrDispose { }
+    }
+    ListItem(
+        supportingContent = {
+            Text(
+                if (enabled) "Enabled in Android."
+                else "Optional. Apply your rules to apps visible alongside other apps.",
+            )
+        },
+        trailingContent = {
+            TextButton(onClick = {
+                if (enabled) context.startActivity(Permissions.accessibilitySettingsIntent())
+                else showDisclosure = true
+            }) { Text(if (enabled) "Manage" else "Enable") }
+        },
+    ) { Text("Block in split screen and picture-in-picture") }
+    if (showDisclosure) {
+        AlertDialog(
+            onDismissRequest = { showDisclosure = false },
+            title = { Text("Allow window blocking?") },
+            text = {
+                Text(
+                    "Android Accessibility can retrieve window content. Tripwire uses it only to identify apps and locate " +
+                        "their windows. It does not read screen text, typed input, screenshots, or notifications. Data stays on " +
+                        "this device. You can turn this off in Android Accessibility settings.",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showDisclosure = false
+                    context.startActivity(Permissions.accessibilitySettingsIntent())
+                }) { Text("Open Accessibility settings") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDisclosure = false }) { Text("Cancel") }
+            },
+        )
     }
 }
 
@@ -244,12 +294,28 @@ private fun HealthSection() {
     var refresh by remember { mutableIntStateOf(0) }
     LifecycleResumeEffect(Unit) { refresh++; onPauseOrDispose { } }
     val running by WatchService.running.collectAsStateWithLifecycle()
+    val startRefused by ProtectionHealth.startRefused.collectAsStateWithLifecycle()
+    val usageUnavailable by ProtectionHealth.usageUnavailable.collectAsStateWithLifecycle()
+    val overlayRefused by ProtectionHealth.overlayRefused.collectAsStateWithLifecycle()
     val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { refresh++ }
     val guide = rememberPermissionGuide()
     PermissionGuideHost(guide, context)
 
     SectionHeader("Protection health")
-    HealthRow("Watcher", running, if (running) "Running" else "Stopped. Tap to restart.") { WatchService.start(context) }
+    HealthRow(
+        "Watcher", running,
+        if (startRefused) "Android refused a background restart. Tap to try again." else "Stopped. Tap to restart.",
+    ) { WatchService.start(context) }
+    if (usageUnavailable) {
+        ListItem(supportingContent = { Text("Android did not return app usage events on the last query.") }) {
+            Text("Usage query unavailable")
+        }
+    }
+    if (overlayRefused) {
+        ListItem(supportingContent = { Text("Android refused to draw the last block cover.") }) {
+            Text("Block cover unavailable")
+        }
+    }
     HealthRow("Usage access", remember(refresh) { Permissions.hasUsageAccess(context) }, "Required") {
         guide.grant(context, GuidedPermission.USAGE)
     }
@@ -261,9 +327,15 @@ private fun HealthSection() {
             notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
-    HealthRow("Battery exemption", remember(refresh) { Permissions.isIgnoringBatteryOptimizations(context) }, "Recommended") {
+    HealthRow("Android battery exemption", remember(refresh) { Permissions.isIgnoringBatteryOptimizations(context) }, "Recommended") {
         context.startActivity(Permissions.batteryExemptionIntent(context))
     }
+    ListItem(
+        onClick = { context.startActivity(Permissions.appDetailsIntent(context)) },
+        supportingContent = {
+            Text("In App battery usage, choose Always active or Unrestricted if available. This setting is managed by your phone.")
+        },
+    ) { Text("Open battery settings") }
 }
 
 @Composable
@@ -285,15 +357,17 @@ private fun PrivacySection() {
     SectionHeader("Privacy")
     Column(Modifier.padding(horizontal = 16.dp)) {
         listOf(
-            "Usage access" to "which app is open and for how long; never what's inside it",
-            "Display over other apps" to "only draws the blur and block card; can't see your screen",
+            "Usage access" to "which app is open and for how long",
+            "Display over other apps" to "draws the blur and block card",
+            "Optional Accessibility" to "identifies visible apps and locates their windows for blocking",
             "Foreground service" to "keeps the watcher running",
             "Notifications" to "the \"Guarding apps\" notification only",
             "Start at boot" to "restarts the watcher after a reboot",
-            "Battery exemption" to "keeps Android from stopping the watcher",
+            "Battery exemption" to "helps the watcher keep running",
         ).forEach { (p, what) -> Text("• $p: $what", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(vertical = 2.dp)) }
         Text(
-            "Never requested: internet, accessibility, notification access, device admin, VPN.",
+            "Android grants the optional service access to window content. Tripwire does not read or store screen text, " +
+                "typed input, screenshots, or notifications. Rules and usage data stay on this device. Tripwire has no internet permission.",
             style = MaterialTheme.typography.bodyMedium,
             modifier = Modifier.padding(top = 8.dp, bottom = 16.dp),
         )

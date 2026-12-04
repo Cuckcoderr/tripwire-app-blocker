@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.SystemClock
 import androidx.annotation.MainThread
 import com.tripwire.app.core.policy.BlockDecision
+import com.tripwire.app.service.ProtectionHealth
 import com.tripwire.app.system.InstalledApps
 import com.tripwire.app.ui.common.BlockText
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -73,7 +74,9 @@ class BlockEnforcer @Inject constructor(
         cancel()
         this.scope = scope
         val o = BlockOverlay(context)
-        if (!o.show(apps.icon(pkg))) return
+        val shown = o.show(apps.icon(pkg))
+        ProtectionHealth.overlayRefused.value = !shown
+        if (!shown) return
         overlay = o
         target = pkg
 
@@ -87,7 +90,9 @@ class BlockEnforcer @Inject constructor(
         job = scope.launch {
             o.play(blurMs)
             if (pauseAudio) audio.pause()
-            o.showCard(apps.icon(pkg), info, "Go home", onButton = { goHome(pkg) }, onFocusLost = { onCheckNow?.invoke() })
+            ProtectionHealth.overlayRefused.value = !o.showCard(
+                apps.icon(pkg), info, "Go home", onButton = { goHome(pkg) }, onFocusLost = { onCheckNow?.invoke() },
+            )
         }
     }
 

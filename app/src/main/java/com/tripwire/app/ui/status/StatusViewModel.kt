@@ -15,12 +15,16 @@ import com.tripwire.app.data.usage.UsageRepository
 import com.tripwire.app.service.WatchService
 import com.tripwire.app.system.AppInfo
 import com.tripwire.app.system.InstalledApps
+import com.tripwire.app.system.InteractiveDisplay
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.time.ZonedDateTime
@@ -47,9 +51,13 @@ class StatusViewModel @Inject constructor(
     private val engine: PolicyEngine,
     private val installed: InstalledApps,
     private val time: TimeSource,
+    display: InteractiveDisplay,
 ) : ViewModel() {
 
-    private val ticker = flow { while (true) { emit(Unit); delay(TICK_MS) } }
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val ticker = display.changes.flatMapLatest { on ->
+        if (on) flow { while (true) { emit(Unit); delay(TICK_MS) } } else emptyFlow()
+    }
 
     val ui: StateFlow<StatusUi> = combine(rules.state, ticker, WatchService.running) { _, _, running -> build(running) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), StatusUi())

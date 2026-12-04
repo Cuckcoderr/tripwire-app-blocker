@@ -8,8 +8,8 @@ the same way and you can carry on.
 
 ## Features
 
-- **App limits:** hourly time, daily time and opens per hour, for single apps or for groups of apps
-  that share one limit.
+- **App limits:** hourly time, daily time and opens per hour. A group applies its configured limits
+  to each member app individually.
 - **Scheduled blocks:** block apps or groups at set times on chosen days, including overnight.
 - **Block now:** block apps right away for up to 12 hours. A manual block can't be ended early.
 - **Gradual blur:** the blocked app blurs in over a time you choose, and keeps running and
@@ -20,12 +20,20 @@ the same way and you can carry on.
   once. Changing an existing limit still counts the whole hour or day.
 - **Loosening waits:** making a limit or block weaker while it's in force only applies later, so a
   moment of weakness can't undo it.
+- **Day start:** choose when daily limits reset. A change takes effect at the next reset under
+  the old schedule, with a fresh allowance from that moment. The following reset uses the new time.
+- **Optional multi-window blocking:** apply your rules to visible Android app windows, including split
+  screen and picture-in-picture. Only blocked windows are covered.
 
 ## Privacy
 
-- Tripwire only knows which app is open and for how long. It can't read your screen or your
-  notifications.
-- It has no internet permission, and its data is excluded from backups. Nothing leaves the phone.
+- Standard blocking uses app identity and usage time. Display over other apps lets Tripwire draw a cover.
+- Optional multi-window blocking uses Android Accessibility to identify visible apps and locate their
+  windows. Android grants this service access to window content. Tripwire uses app package names,
+  window bounds, and picture-in-picture status. It does not read or store screen text, typed input,
+  screenshots, or notifications.
+- Rules and usage data stay on the device. Tripwire has no internet permission, and its data is
+  excluded from backups.
 
 ## Install
 
@@ -49,7 +57,8 @@ its locally saved data.
 | Usage access (required) | To see which app is open and for how long |
 | Display over other apps (required) | To draw the blur and the block card |
 | Notifications (recommended) | For the ongoing notification that shows the watcher is running |
-| Battery exemption (recommended) | So Android doesn't stop the watcher |
+| Android battery exemption (recommended) | Helps the watcher keep running |
+| Accessibility (optional) | Applies limits and blocks to visible Android app windows |
 
 **"Restricted setting" on Android 13 and later:** Android blocks Usage access and Display over
 other apps for apps installed from an APK. When you tap Grant, Tripwire shows these steps with an
@@ -61,9 +70,28 @@ animation:
 3. Tap **Allow restricted settings** and confirm with your PIN, pattern or fingerprint.
 4. Go back to Tripwire and tap **Grant** on both permissions. They turn on now.
 
-**Xiaomi, Redmi, POCO, OPPO, vivo, realme, OnePlus and Samsung phones** may stop Tripwire in the
-background. In App info, allow Autostart (or "Allow background activity") and set Battery to
-"No restrictions".
+### Background protection
+
+In **Settings → Protection health**, check whether the watcher is running and whether Android
+reported a usage-query or overlay failure. On Nothing OS and other phones with additional battery
+controls, use **Open battery settings**, then look for **App battery usage**. Choose **Always active**,
+**Unrestricted**, or **No restrictions** if offered. Allow Autostart if your phone has that option.
+The Android battery exemption applies to the system power allowlist. Your phone manages its own
+battery mode separately.
+
+Usage polling pauses when the display is off or dozing, including Always On Display, and resumes
+when the display becomes interactive.
+
+### Split screen and picture-in-picture
+
+In Tripwire Settings, tap **Enable** next to **Block in split screen and picture-in-picture**. Read
+the permission notice, then enable the Tripwire service in Android Accessibility settings. If Android
+reports a restricted setting after APK installation, use **Allow restricted settings** in Tripwire's
+App info, then return to Accessibility settings. You can disable the service there any time.
+
+In this mode, each visible app uses its own allowance, and a blocked window gets an opaque cover.
+System picture-in-picture controls remain accessible. Tripwire blocks at the app level, so a
+mini-player embedded inside an app follows that app's rules.
 
 ### Blur
 

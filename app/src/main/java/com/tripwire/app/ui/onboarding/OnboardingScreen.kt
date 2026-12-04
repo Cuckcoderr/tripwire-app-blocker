@@ -61,7 +61,7 @@ fun OnboardingScreen(onContinue: () -> Unit) {
             Spacer(Modifier.height(16.dp))
             Text("Tripwire", style = MaterialTheme.typography.displaySmall)
             Text("Blocks apps without seeing what you do in them.", style = MaterialTheme.typography.titleMedium)
-            Promise("Can't read your screen", "It only knows which app is open and for how long.")
+            Promise("App usage stays private", "Standard blocking uses which app is open and for how long.")
             Promise("Can't read notifications", "No notification access, ever.")
             Promise("Nothing leaves the phone", "No internet permission and no backups.")
 
@@ -94,8 +94,8 @@ fun OnboardingScreen(onContinue: () -> Unit) {
                 )
             }
             PermissionCard(
-                title = "Battery exemption",
-                sees = "Nothing. Stops Android from stopping the watcher.",
+                title = "Android battery exemption",
+                sees = "Nothing. Helps the watcher keep running.",
                 cantSee = "Anything.",
                 granted = battery,
                 required = false,
@@ -142,13 +142,14 @@ private fun PermissionCard(title: String, sees: String, cantSee: String, granted
 @Composable
 private fun MakerSteps(context: Context) {
     val maker = Build.MANUFACTURER.lowercase()
-    val known = listOf("xiaomi", "redmi", "poco", "oppo", "vivo", "realme", "oneplus", "samsung")
+    val known = listOf("nothing", "xiaomi", "redmi", "poco", "oppo", "vivo", "realme", "oneplus", "samsung")
     if (known.none { maker.contains(it) }) return
     Card(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("One more step on ${Build.MANUFACTURER} phones", style = MaterialTheme.typography.titleMedium)
             Text(
-                "Your phone may stop Tripwire in the background. In app info, allow Autostart (or \"Allow background activity\") and set Battery to \"No restrictions\".",
+                "Your phone may stop Tripwire in the background. In App battery usage, choose Always active, " +
+                    "Unrestricted, or No restrictions if available. Allow Autostart if your phone has that option.",
                 style = MaterialTheme.typography.bodyMedium,
             )
             FilledTonalButton(onClick = { context.startActivity(Permissions.appDetailsIntent(context)) }, modifier = Modifier.height(48.dp)) {

@@ -110,4 +110,20 @@ class UsageLedgerTest {
         assertEquals(25 * min, s.msToday)
         assertEquals(0, s.opensThisHour)
     }
+
+    @Test fun `simultaneous visible apps accrue time and changing focus does not count another open`() {
+        assertEquals(listOf(app, other), ledger.updateVisible(linkedSetOf(app, other), 0L, { true }) { _, _ -> false })
+        ledger.process(UsageEvent(min, other, RESUMED), { true }, true, trackForeground = false) { _, _ -> false }
+        assertEquals(emptyList<String>(), ledger.updateVisible(setOf(app, other), 2 * min, { true }) { _, _ -> false })
+        assertEquals(2 * min, snap(2 * min).msToday)
+        assertEquals(2 * min, ledger.snapshot(other, 2 * min, 0, 0).msToday)
+        ledger.updateVisible(emptySet(), 3 * min, { true }) { _, _ -> false }
+        assertEquals(3 * min, snap(5 * min).msToday)
+        assertEquals(1, snap(5 * min).opensThisHour)
+    }
+
+    @Test fun `visible usage after a reset excludes the portion of an ongoing session before it`() {
+        ledger.updateVisible(setOf(app), 0L, { true }) { _, _ -> false }
+        assertEquals(3 * min, snap(5 * min, dayStart = 2 * min).msToday)
+    }
 }
