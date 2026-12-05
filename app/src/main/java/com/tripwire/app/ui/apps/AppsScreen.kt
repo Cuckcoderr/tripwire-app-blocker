@@ -1,5 +1,6 @@
 package com.tripwire.app.ui.apps
 
+import android.content.pm.PackageManager
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -44,6 +45,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -52,6 +54,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.tripwire.app.core.policy.AppLimits
 import com.tripwire.app.core.rules.ChangeGate
 import com.tripwire.app.core.rules.LimitField
+import com.tripwire.app.system.Permissions
 import com.tripwire.app.ui.common.AppIcon
 import com.tripwire.app.ui.common.BlockText
 import com.tripwire.app.ui.common.SectionHeader
@@ -98,7 +101,14 @@ fun AppsScreen(onOpen: (String) -> Unit, onGroup: (String?) -> Unit, vm: AppsVie
                 onClick = { onGroup(g.id) },
                 supportingContent = {
                     Column {
-                        Text("${BlockText.apps(g.apps.size)} · ${limitsSummary(g.limits)}")
+                        Text(
+                            buildList {
+                                add(BlockText.apps(g.apps.size))
+                                if (!g.limits.isEmpty) add("${limitsSummary(g.limits)} each")
+                                if (!g.sharedBudget.isEmpty) add("Shared ${sharedBudgetSummary(g.sharedBudget.hourlyMin, g.sharedBudget.dailyMin)}")
+                                if (g.limits.isEmpty && g.sharedBudget.isEmpty) add("No limits")
+                            }.joinToString(" · "),
+                        )
                         row.pendingAt?.let { Text("Changes apply ${BlockText.relative(it, ZonedDateTime.now())}", style = MaterialTheme.typography.bodySmall) }
                     }
                 },
@@ -156,6 +166,7 @@ private fun summary(row: AppRow): String {
             row.fromGroups != null -> add("${limitsSummary(row.fromGroups)} (group)")
         }
         if (row.blockCount > 0) add(if (row.blockCount == 1) "in 1 block" else "in ${row.blockCount} blocks")
+        if (row.sharedGroupNames.isNotEmpty()) add("Shared budget: ${row.sharedGroupNames.joinToString()}")
     }
     return parts.joinToString(" · ").ifEmpty { "No limits" }
 }
@@ -166,6 +177,9 @@ internal fun limitsSummary(l: AppLimits): String = buildList {
     l.dailyMin?.let { add("${formatMinutes(it)}/day") }
     l.hourlyOpens?.let { add("$it opens/hour") }
 }.joinToString(" · ").ifEmpty { "No limits" }
+
+private fun sharedBudgetSummary(hourlyMin: Int?, dailyMin: Int?): String =
+    limitsSummary(AppLimits(hourlyMin = hourlyMin, dailyMin = dailyMin))
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -211,6 +225,13 @@ fun AppLimitsScreen(pkg: String, onBack: () -> Unit, vm: AppLimitsViewModel = hi
             if (ui.blockNames.isNotEmpty()) {
                 Text("Also in blocks: ${ui.blockNames.joinToString()}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
+            for (group in ui.sharedGroups) {
+                Text(
+                    "${group.name} shared budget: ${sharedBudgetSummary(group.sharedBudget.hourlyMin, group.sharedBudget.dailyMin)}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.tertiary,
+                )
+            }
             val pending = ui.pending
             val pendingAt = ui.pendingAt
             if (pending != null && pendingAt != null) {
@@ -236,6 +257,7 @@ fun AppLimitsScreen(pkg: String, onBack: () -> Unit, vm: AppLimitsViewModel = hi
                     modifier = Modifier.weight(1f).height(48.dp),
                 ) { Text("Save") }
             }
+            PictureInPictureSettings(pkg)
         }
     }
 
@@ -244,6 +266,36 @@ fun AppLimitsScreen(pkg: String, onBack: () -> Unit, vm: AppLimitsViewModel = hi
             text = "This app is blocked right now, so ${limitsSummary(limits).replaceFirstChar { it.lowercase() }} starts " +
                 "${BlockText.relative(at, ZonedDateTime.now())}. Tighter limits already apply.",
             onDone = { waiting = null; onBack() },
+        )
+    }
+}
+
+@Composable
+private fun PictureInPictureSettings(pkg: String) {
+    val context = LocalContext.current
+    if (!context.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) return
+    var showInstructions by remember(pkg) { mutableStateOf(false) }
+
+    TextButton(onClick = { showInstructions = !Permissions.openPictureInPictureSettings(context, pkg) }) {
+        Text("Manage picture-in-picture")
+    }
+    Text(
+        "Android applies this setting all day. Only apps that support picture-in-picture have a switch.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+
+    if (showInstructions) {
+        AlertDialog(
+            onDismissRequest = { showInstructions = false },
+            title = { Text("Picture-in-picture settings") },
+            text = { Text("Search for Picture-in-picture in Android Settings, or look under Apps → Special app access. Select this app and turn off Allow picture-in-picture.") },
+            confirmButton = { TextButton(onClick = { showInstructions = false }) { Text("Done") } },
+            dismissButton = {
+                TextButton(onClick = {
+                    if (Permissions.openSettings(context, Permissions.appDetailsIntent(pkg))) showInstructions = false
+                }) { Text("App info") }
+            },
         )
     }
 }
@@ -268,7 +320,7 @@ internal fun LimitRows(limits: AppLimits, onChange: (AppLimits) -> Unit) {
 }
 
 @Composable
-private fun LimitRow(
+internal fun LimitRow(
     title: String,
     unit: String,
     value: Int?,

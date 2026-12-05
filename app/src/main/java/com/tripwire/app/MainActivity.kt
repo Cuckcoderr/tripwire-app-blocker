@@ -1,5 +1,6 @@
 package com.tripwire.app
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -26,9 +27,11 @@ class MainActivity : ComponentActivity() {
 
     /** Onboarding shows on first launch and whenever a required permission is missing. */
     private var showOnboarding by mutableStateOf(true)
+    private var focusRequested by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        focusRequested = savedInstanceState?.getBoolean(KEY_FOCUS_REQUESTED) ?: (intent.action == ACTION_FOCUS_PRESETS)
         enableEdgeToEdge()
         setContent {
             val state by rules.state.collectAsStateWithLifecycle(TripwireState())
@@ -36,10 +39,20 @@ class MainActivity : ComponentActivity() {
                 if (showOnboarding) {
                     OnboardingScreen(onContinue = ::finishOnboarding)
                 } else {
-                    TripwireNavHost()
+                    TripwireNavHost(focusRequested = focusRequested, onFocusOpened = { focusRequested = false })
                 }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.action == ACTION_FOCUS_PRESETS) focusRequested = true
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(KEY_FOCUS_REQUESTED, focusRequested)
     }
 
     override fun onResume() {
@@ -55,8 +68,10 @@ class MainActivity : ComponentActivity() {
         WatchService.start(this)
     }
 
-    private companion object {
-        const val PREFS = "app"
-        const val KEY_ONBOARDED = "onboarded"
+    companion object {
+        const val ACTION_FOCUS_PRESETS = "com.tripwire.app.FOCUS_PRESETS"
+        private const val PREFS = "app"
+        private const val KEY_ONBOARDED = "onboarded"
+        private const val KEY_FOCUS_REQUESTED = "focusRequested"
     }
 }

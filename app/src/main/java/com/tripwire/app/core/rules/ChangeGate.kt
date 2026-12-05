@@ -6,6 +6,7 @@ import com.tripwire.app.core.policy.ManualBlock
 import com.tripwire.app.core.policy.Rules
 import com.tripwire.app.core.policy.ScheduleEvaluator
 import com.tripwire.app.core.policy.ScheduledBlock
+import com.tripwire.app.core.policy.SharedBudget
 import com.tripwire.app.core.policy.TimeWindows
 import com.tripwire.app.core.settings.WatchSettings
 import java.time.LocalTime
@@ -27,6 +28,7 @@ object ChangeGate {
 
     /** Most groups a user can create. */
     const val MAX_GROUPS = 20
+    const val MAX_MANUAL_MINUTES = 12 * 60
 
     /**
      * Sets an app's own limits ([new] empty removes them, so its groups' limits apply again).
@@ -57,10 +59,21 @@ object ChangeGate {
      * any of its apps is blocked right now ([blockedApps]); added apps and tighter limits apply now.
      */
     fun saveGroup(state: TripwireState, group: AppGroup, now: ZonedDateTime, blockedApps: Set<String>): Edit {
-        val g = group.copy(limits = group.limits.clamped())
+        val g = group.copy(
+            limits = group.limits.clamped(),
+            sharedBudget = SharedBudget(
+                group.sharedBudget.hourlyMin?.coerceIn(HOURLY_MIN_RANGE),
+                group.sharedBudget.dailyMin?.coerceIn(DAILY_MIN_RANGE),
+            ),
+        )
         val old = state.rules.groups.firstOrNull { it.id == g.id }
         val pending = state.pending.filterNot { it is PendingChange.Group && it.groupId == g.id }
-        val looser = old != null && (!g.apps.containsAll(old.apps) || LimitField.entries.any { loosens(old.limits.get(it), g.limits.get(it)) })
+        val looser = old != null && (
+            !g.apps.containsAll(old.apps) ||
+                LimitField.entries.any { loosens(old.limits.get(it), g.limits.get(it)) } ||
+                loosens(old.sharedBudget.hourlyMin, g.sharedBudget.hourlyMin) ||
+                loosens(old.sharedBudget.dailyMin, g.sharedBudget.dailyMin)
+            )
         if (old == null || !looser || !mustWait(state, old, blockedApps)) {
             return Edit(state.copy(rules = state.rules.withGroup(g), pending = pending), null)
         }
@@ -68,6 +81,10 @@ object ChangeGate {
             name = g.name,
             apps = old.apps + g.apps,
             limits = LimitField.entries.fold(g.limits) { l, f -> if (loosens(old.limits.get(f), g.limits.get(f))) l.with(f, old.limits.get(f)) else l },
+            sharedBudget = SharedBudget(
+                hourlyMin = stricter(old.sharedBudget.hourlyMin, g.sharedBudget.hourlyMin),
+                dailyMin = stricter(old.sharedBudget.dailyMin, g.sharedBudget.dailyMin),
+            ),
         )
         val at = TimeWindows.nextDayStart(now, state.rules.dayStart)
         return Edit(state.copy(rules = state.rules.withGroup(holding), pending = pending + PendingChange.Group(g.id, g, at)), at)
@@ -84,7 +101,8 @@ object ChangeGate {
 
     /** A group is in force if it has limits or is used by an enabled scheduled block. */
     private fun mustWait(state: TripwireState, group: AppGroup, blockedApps: Set<String>): Boolean {
-        val inForce = !group.limits.isEmpty || state.rules.scheduledBlocks.any { it.enabled && group.id in it.groups }
+        val inForce = !group.limits.isEmpty || !group.sharedBudget.isEmpty ||
+            state.rules.scheduledBlocks.any { it.enabled && group.id in it.groups }
         return inForce && group.apps.any { it in blockedApps }
     }
 
@@ -135,6 +153,18 @@ object ChangeGate {
     /** Manual blocks only ever tighten, so they start immediately. */
     fun addManualBlock(state: TripwireState, block: ManualBlock): Edit =
         Edit(state.copy(rules = state.rules.copy(manualBlocks = state.rules.manualBlocks + block)), null)
+
+    fun startManualBlock(
+        state: TripwireState,
+        id: String,
+        apps: Set<String>,
+        minutes: Int,
+        now: ZonedDateTime,
+        label: String? = null,
+    ): Edit {
+        if (apps.isEmpty() || minutes !in 1..MAX_MANUAL_MINUTES) return Edit(state, null)
+        return addManualBlock(state, ManualBlock(id, apps, now.plusMinutes(minutes.toLong()), label))
+    }
 
     /** Longer check interval or blur-in waits until the next day start; shorter applies at once. */
     fun setWatch(state: TripwireState, new: WatchSettings, now: ZonedDateTime): Edit {
@@ -203,7 +233,9 @@ object ChangeGate {
      * Returns [after] itself if nothing changed.
      */
     fun trackLimitStarts(before: TripwireState, after: TripwireState, now: ZonedDateTime): TripwireState {
-        if (before.rules.apps == after.rules.apps && before.rules.groups == after.rules.groups && before.limitStarts == after.limitStarts) return after
+        if (before.rules.apps == after.rules.apps && before.rules.groups == after.rules.groups &&
+            before.limitStarts == after.limitStarts && before.sharedLimitStarts == after.sharedLimitStarts
+        ) return after
         val nowMs = now.toInstant().toEpochMilli()
         val starts = after.limitStarts.toMutableMap()
         for (pkg in before.rules.limitedApps() + after.rules.limitedApps() + after.limitStarts.keys) {
@@ -218,7 +250,24 @@ object ChangeGate {
             }
             if (app.isEmpty()) starts.remove(pkg) else starts[pkg] = app
         }
-        return if (starts == after.limitStarts) after else after.copy(limitStarts = starts)
+        val oldGroups = before.rules.groups.associateBy { it.id }
+        val sharedStarts = buildMap {
+            for (group in after.rules.groups) {
+                val fields = buildMap {
+                    for (field in listOf(LimitField.HOURLY_MIN, LimitField.DAILY_MIN)) {
+                        if (group.sharedBudget.get(field) == null) continue
+                        if (oldGroups[group.id]?.sharedBudget?.get(field) == null) {
+                            put(field, nowMs)
+                        } else {
+                            after.sharedLimitStarts[group.id]?.get(field)?.let { put(field, it) }
+                        }
+                    }
+                }
+                if (fields.isNotEmpty()) put(group.id, fields)
+            }
+        }
+        return if (starts == after.limitStarts && sharedStarts == after.sharedLimitStarts) after
+        else after.copy(limitStarts = starts, sharedLimitStarts = sharedStarts)
     }
 
     /** Apps with a limit of their own or from a group. */
@@ -232,6 +281,8 @@ object ChangeGate {
     }
 
     private fun loosens(old: Int?, new: Int?): Boolean = old != null && (new == null || new > old)
+
+    private fun stricter(old: Int?, new: Int?): Int? = if (loosens(old, new)) old else new
 
     private fun AppLimits.clamped() = AppLimits(
         hourlyMin = hourlyMin?.coerceIn(HOURLY_MIN_RANGE),

@@ -12,6 +12,7 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -27,11 +28,13 @@ import com.tripwire.app.ui.apps.AppsScreen
 import com.tripwire.app.ui.apps.GroupScreen
 import com.tripwire.app.ui.blocks.BlocksScreen
 import com.tripwire.app.ui.blocks.EditBlockScreen
+import com.tripwire.app.ui.focus.FocusScreen
 import com.tripwire.app.ui.settings.SettingsScreen
 import com.tripwire.app.ui.status.StatusScreen
 import kotlinx.serialization.Serializable
 
 @Serializable object StatusRoute
+@Serializable object FocusRoute
 @Serializable object AppsRoute
 @Serializable object BlocksRoute
 @Serializable object SettingsRoute
@@ -51,11 +54,18 @@ private val tabs = listOf(
 
 /** Four tabs (Status, App limits, Blocks, Settings) plus the detail screens. */
 @Composable
-fun TripwireNavHost() {
+fun TripwireNavHost(focusRequested: Boolean, onFocusOpened: () -> Unit) {
     val nav = rememberNavController()
     val entry by nav.currentBackStackEntryAsState()
     val destination = entry?.destination
     val onTab = tabs.any { tab -> destination?.hasRoute(tab.route::class) == true }
+
+    LaunchedEffect(focusRequested) {
+        if (focusRequested) {
+            nav.navigate(FocusRoute) { launchSingleTop = true }
+            onFocusOpened()
+        }
+    }
 
     Scaffold(
         bottomBar = {
@@ -80,7 +90,8 @@ fun TripwireNavHost() {
         },
     ) { padding ->
         NavHost(nav, startDestination = StatusRoute, modifier = Modifier.padding(padding)) {
-            composable<StatusRoute> { StatusScreen() }
+            composable<StatusRoute> { StatusScreen(onFocus = { nav.navigate(FocusRoute) }) }
+            composable<FocusRoute> { FocusScreen(onBack = { nav.popBackStack() }) }
             composable<AppsRoute> { AppsScreen(onOpen = { nav.navigate(AppLimitsRoute(it)) }, onGroup = { nav.navigate(GroupRoute(it)) }) }
             composable<BlocksRoute> {
                 BlocksScreen(

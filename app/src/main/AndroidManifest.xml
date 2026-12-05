@@ -79,25 +79,23 @@
         </activity>
 
         <service
-            android:name=".service.AppWindowService"
-            android:exported="true"
-            android:label="@string/window_service_label"
-            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
-            <intent-filter>
-                <action android:name="android.accessibilityservice.AccessibilityService" />
-            </intent-filter>
-            <meta-data
-                android:name="android.accessibilityservice"
-                android:resource="@xml/app_window_service" />
-        </service>
-
-        <service
             android:name=".service.WatchService"
             android:exported="false"
             android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="App blocker: checks which app is in front to enforce time limits and blocks the user set themselves." />
+        </service>
+
+        <service
+            android:name=".service.FocusTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_stat_tripwire"
+            android:label="@string/focus_tile_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
         </service>
 
         <receiver

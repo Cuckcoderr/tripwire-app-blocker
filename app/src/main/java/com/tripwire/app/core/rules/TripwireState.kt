@@ -4,6 +4,7 @@ import com.tripwire.app.core.policy.AppGroup
 import com.tripwire.app.core.policy.AppLimits
 import com.tripwire.app.core.policy.Rules
 import com.tripwire.app.core.policy.ScheduledBlock
+import com.tripwire.app.core.policy.SharedBudget
 import com.tripwire.app.core.settings.WatchSettings
 import java.time.LocalTime
 import java.time.ZonedDateTime
@@ -42,6 +43,7 @@ data class TripwireState(
     val theme: ThemeMode = ThemeMode.SYSTEM,
     /** Ask the covered app to pause its sound once the blur is complete. */
     val pauseAudio: Boolean = true,
+    val focusPresets: List<FocusPreset> = emptyList(),
     val pending: List<PendingChange> = emptyList(),
     /**
      * When each limit of an app was first set, in epoch ms, per app and limit. A limit set where
@@ -49,12 +51,14 @@ data class TripwireState(
      * Kept by [ChangeGate.trackLimitStarts]; a limit with no entry counts its whole window.
      */
     val limitStarts: Map<String, Map<LimitField, Long>> = emptyMap(),
+    /** When each shared time limit was first set, keyed by group ID and limit field. */
+    val sharedLimitStarts: Map<String, Map<LimitField, Long>> = emptyMap(),
 ) {
     /** Apps with at least one limit (own or from a group) or in at least one enabled or manual block. */
     val guardedApps: Set<String>
         get() = buildSet {
             addAll(rules.apps.keys)
-            rules.groups.filterNot { it.limits.isEmpty }.forEach { addAll(it.apps) }
+            rules.groups.filter { !it.limits.isEmpty || !it.sharedBudget.isEmpty }.forEach { addAll(it.apps) }
             rules.scheduledBlocks.filter { it.enabled }.forEach { addAll(rules.appsOf(it)) }
             rules.manualBlocks.forEach { addAll(it.apps) }
         }
@@ -73,4 +77,10 @@ internal fun AppLimits.with(field: LimitField, value: Int?): AppLimits = when (f
     LimitField.HOURLY_MIN -> copy(hourlyMin = value)
     LimitField.DAILY_MIN -> copy(dailyMin = value)
     LimitField.HOURLY_OPENS -> copy(hourlyOpens = value)
+}
+
+internal fun SharedBudget.get(field: LimitField): Int? = when (field) {
+    LimitField.HOURLY_MIN -> hourlyMin
+    LimitField.DAILY_MIN -> dailyMin
+    LimitField.HOURLY_OPENS -> null
 }

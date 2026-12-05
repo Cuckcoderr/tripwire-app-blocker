@@ -1,5 +1,4 @@
 <resources>
     <string name="app_name">Tripwire</string>
-    <string name="window_service_label">Tripwire split screen and picture-in-picture</string>
-    <string name="window_service_description">Apply your Tripwire rules to visible app windows. Tripwire uses app identity and window position only.</string>
+    <string name="focus_tile_label">Tripwire Focus</string>
 </resources>

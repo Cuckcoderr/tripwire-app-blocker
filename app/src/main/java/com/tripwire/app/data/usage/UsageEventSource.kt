@@ -3,9 +3,10 @@ package com.tripwire.app.data.usage
 import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.content.Context
+import android.os.Build
+import com.tripwire.app.core.usage.UsageEvent
 import com.tripwire.app.service.ProtectionHealth
 import com.tripwire.app.system.InteractiveDisplay
-import com.tripwire.app.core.usage.UsageEvent
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 
@@ -34,10 +35,12 @@ class AndroidUsageEventSource @Inject constructor(
             val type = when (e.eventType) {
                 UsageEvents.Event.ACTIVITY_RESUMED -> UsageEvent.Type.RESUMED
                 UsageEvents.Event.ACTIVITY_PAUSED -> UsageEvent.Type.PAUSED
+                UsageEvents.Event.ACTIVITY_STOPPED -> UsageEvent.Type.STOPPED
                 SCREEN_NON_INTERACTIVE, KEYGUARD_SHOWN, DEVICE_SHUTDOWN -> UsageEvent.Type.SCREEN_OFF
                 else -> null
             } ?: continue
-            result += UsageEvent(e.timeStamp, e.packageName, type)
+            val activity = e.className.takeIf { Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q }
+            result += UsageEvent(e.timeStamp, e.packageName, type, activity)
         }
         return result
     }

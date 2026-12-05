@@ -4,6 +4,7 @@ import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import androidx.annotation.MainThread
@@ -12,9 +13,8 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Silences a covered app by taking audio focus, as a phone call does: the app that's playing is
- * told to pause, and may resume when focus is given back. Only that app is affected; nothing
- * else's volume changes. Most media apps follow this; some games ignore it.
+ * Uses shared Android audio focus while media is playing and a block cover is up.
+ * On Android 12+ a full gain request lets the system fade out eligible media.
  */
 @Singleton
 class AudioPause @Inject constructor(@ApplicationContext context: Context) {
@@ -24,23 +24,34 @@ class AudioPause @Inject constructor(@ApplicationContext context: Context) {
     private val giveBack = Runnable { abandon() }
     private var request: AudioFocusRequest? = null
 
-    /** Asks the app that's playing to pause. */
+    /** Take or regain focus for a covered app with active media. */
     @MainThread
     fun pause() {
         handler.removeCallbacks(giveBack)
-        if (request != null) return
-        val r = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+        if (request != null || !audio.isMusicActive) return
+        val gain = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            AudioManager.AUDIOFOCUS_GAIN
+        } else {
+            AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
+        }
+        lateinit var next: AudioFocusRequest
+        next = AudioFocusRequest.Builder(gain)
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_MEDIA)
                     .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
                     .build(),
             )
+            .setOnAudioFocusChangeListener({ change ->
+                if (change == AudioManager.AUDIOFOCUS_LOSS && request === next) abandon()
+            }, handler)
             .build()
-        if (runCatching { audio.requestAudioFocus(r) }.getOrNull() == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) request = r
+        if (runCatching { audio.requestAudioFocus(next) }.getOrNull() == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+            request = next
+        }
     }
 
-    /** Gives focus back now, so the app on screen can carry on playing. */
+    /** Releases focus so playback can be started again. */
     @MainThread
     fun resume() {
         handler.removeCallbacks(giveBack)

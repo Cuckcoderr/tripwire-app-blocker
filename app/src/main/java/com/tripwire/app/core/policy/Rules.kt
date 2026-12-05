@@ -18,15 +18,21 @@ data class AppLimits(
 }
 
 /**
- * A named set of apps. A group can have its own limits (applied to each app in it separately)
- * and can be used in scheduled and manual blocks. An app can be in several groups.
+ * A named set of apps used in limits and blocks. It can set an individual allowance for
+ * each member and a shared time budget across all its members. An app can be in several groups.
  */
 data class AppGroup(
     val id: String,
     val name: String,
     val apps: Set<String>,
     val limits: AppLimits = AppLimits(),
+    val sharedBudget: SharedBudget = SharedBudget(),
 )
+
+/** One allowance for the combined time in a group's apps. */
+data class SharedBudget(val hourlyMin: Int? = null, val dailyMin: Int? = null) {
+    val isEmpty: Boolean get() = hourlyMin == null && dailyMin == null
+}
 
 /** A repeating block between two times on chosen weekdays. End before start runs past midnight. */
 data class ScheduledBlock(
@@ -46,6 +52,7 @@ data class ManualBlock(
     val id: String,
     val apps: Set<String>,
     val endsAt: ZonedDateTime,
+    val label: String? = null,
 )
 
 /** Everything the policy engine needs to know about the user's rules. */
@@ -75,6 +82,10 @@ data class Rules(
         return AppLimits(most { it.hourlyMin }, most { it.dailyMin }, most { it.hourlyOpens }).takeUnless { it.isEmpty }
     }
 
+    /** Each applicable shared budget must have time left, including when [pkg] has own limits. */
+    fun sharedGroupsFor(pkg: String): List<AppGroup> =
+        groups.filter { pkg in it.apps && !it.sharedBudget.isEmpty }
+
     /** Every app [block] covers: its own apps plus the current apps of its groups. */
     fun appsOf(block: ScheduledBlock): Set<String> =
         block.apps + groups.filter { it.id in block.groups }.flatMap { it.apps }
@@ -93,4 +104,7 @@ data class UsageSnapshot(
      * Attempted opens while blocked are never counted.
      */
     val opensThisHour: Int,
+    val sharedUsage: Map<String, GroupUsage> = emptyMap(),
 )
+
+data class GroupUsage(val msThisHour: Long, val msToday: Long)

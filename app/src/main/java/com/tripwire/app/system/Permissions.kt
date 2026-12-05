@@ -3,18 +3,15 @@ package com.tripwire.app.system
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.AppOpsManager
+import android.content.ActivityNotFoundException
 import android.content.Context
-import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
-import androidx.core.net.toUri
 import android.os.Build
 import android.os.PowerManager
 import android.os.Process
 import android.provider.Settings
-import android.accessibilityservice.AccessibilityServiceInfo
-import android.view.accessibility.AccessibilityManager
-import com.tripwire.app.service.AppWindowService
+import androidx.core.net.toUri
 
 /** Checks and settings screens for the permissions Tripwire uses. */
 object Permissions {
@@ -60,20 +57,36 @@ object Permissions {
     fun batteryExemptionIntent(context: Context): Intent =
         Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, "package:${context.packageName}".toUri())
 
-    fun appDetailsIntent(context: Context): Intent =
-        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:${context.packageName}".toUri())
+    fun appDetailsIntent(context: Context): Intent = appDetailsIntent(context.packageName)
 
-    fun windowBlockingEnabled(context: Context): Boolean {
-        val service = ComponentName(context, AppWindowService::class.java)
-        val manager = context.getSystemService(AccessibilityManager::class.java) ?: return false
-        return manager.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
-            .any { ComponentName.unflattenFromString(it.id) == service }
+    fun appDetailsIntent(pkg: String): Intent =
+        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:$pkg".toUri())
+
+    /** Opens the app's PiP switch where the device exposes it, or the system PiP list. */
+    fun openPictureInPictureSettings(context: Context, pkg: String): Boolean {
+        val settingsPackage = context.packageManager.resolveActivity(
+            Intent(Settings.ACTION_SETTINGS), PackageManager.MATCH_DEFAULT_ONLY or PackageManager.MATCH_SYSTEM_ONLY,
+        )?.activityInfo?.packageName ?: return false
+
+        val appSettings = Intent(PICTURE_IN_PICTURE_SETTINGS, "package:$pkg".toUri()).setPackage(settingsPackage)
+        val allApps = Intent(PICTURE_IN_PICTURE_SETTINGS).setPackage(settingsPackage)
+        return openSettings(context, appSettings) || openSettings(context, allApps)
     }
 
-    fun accessibilitySettingsIntent(): Intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+    fun openSettings(context: Context, intent: Intent): Boolean = try {
+        context.startActivity(intent)
+        true
+    } catch (_: ActivityNotFoundException) {
+        false
+    } catch (_: SecurityException) {
+        false
+    }
 
     // Some settings screens jump straight to the app when given its package.
     private fun Intent.withPackage(context: Context): Intent = apply {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) data = "package:${context.packageName}".toUri()
     }
+
+    // AOSP exposes these Settings screens, but the action is optional on other Android builds.
+    private const val PICTURE_IN_PICTURE_SETTINGS = "android.settings.PICTURE_IN_PICTURE_SETTINGS"
 }

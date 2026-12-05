@@ -3,6 +3,7 @@ package com.tripwire.app.core.usage
 import com.tripwire.app.core.usage.UsageEvent.Type.PAUSED
 import com.tripwire.app.core.usage.UsageEvent.Type.RESUMED
 import com.tripwire.app.core.usage.UsageEvent.Type.SCREEN_OFF
+import com.tripwire.app.core.usage.UsageEvent.Type.STOPPED
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -15,8 +16,15 @@ class UsageLedgerTest {
     private val ledger = UsageLedger()
     private val counted = mutableListOf<Long>()
 
-    private fun feed(ts: Long, pkg: String?, type: UsageEvent.Type, blocked: Boolean = false, canCount: Boolean = true) {
-        ledger.process(UsageEvent(ts, pkg, type), { it == app }, canCount) { _, _ -> blocked }?.let(counted::add)
+    private fun feed(
+        ts: Long,
+        pkg: String?,
+        type: UsageEvent.Type,
+        blocked: Boolean = false,
+        canCount: Boolean = true,
+        activity: String? = null,
+    ) {
+        ledger.process(UsageEvent(ts, pkg, type, activity), { it == app }, canCount) { _, _ -> blocked }?.let(counted::add)
     }
 
     private fun snap(now: Long, hourStart: Long = 0, dayStart: Long = 0) = ledger.snapshot(app, now, hourFromMs = hourStart, dayFromMs = dayStart)
@@ -42,6 +50,48 @@ class UsageLedgerTest {
         feed(2 * min, null, SCREEN_OFF)
         assertNull(ledger.current)
         assertEquals(2 * min, snap(now = 10 * min).msThisHour)
+    }
+
+    @Test fun `a split-screen pane keeps its time and current open after the other pane resumes`() {
+        feed(0, app, RESUMED, activity = "Player")
+        feed(min, other, RESUMED, activity = "Map")
+
+        assertEquals(listOf(other, app), ledger.activePackages)
+        assertEquals(0L, ledger.activeSince(app))
+        assertEquals(2 * min, snap(now = 2 * min).msThisHour)
+        assertEquals(0, snap(now = 2 * min).opensThisHour)
+
+        feed(2 * min, app, PAUSED, activity = "Player")
+
+        assertEquals(listOf(other), ledger.activePackages)
+        assertEquals(2 * min, snap(now = 3 * min).msThisHour)
+        assertEquals(1, snap(now = 3 * min).opensThisHour)
+    }
+
+    @Test fun `a stopped activity only removes its own pane even if the pause was missed`() {
+        feed(0, app, RESUMED, activity = "Player")
+        feed(min, app, RESUMED, activity = "Player")
+        feed(2 * min, app, RESUMED, activity = "Feed")
+        feed(3 * min, other, RESUMED, activity = "Map")
+        feed(4 * min, app, STOPPED, activity = "Player")
+        feed(4 * min, app, STOPPED, activity = "Player")
+        assertEquals(listOf(other, app), ledger.activePackages)
+
+        feed(5 * min, app, STOPPED, activity = "Feed")
+        assertEquals(listOf(other), ledger.activePackages)
+        assertEquals(5 * min, snap(now = 6 * min).msToday)
+        assertEquals(listOf(0L), counted)
+    }
+
+    @Test fun `screen off clears all the split-screen panes until they resume`() {
+        feed(0, app, RESUMED, activity = "Player")
+        feed(min, other, RESUMED, activity = "Map")
+        feed(2 * min, null, SCREEN_OFF)
+        assertEquals(emptyList<String>(), ledger.activePackages)
+
+        feed(4 * min, other, RESUMED, activity = "Map")
+        assertEquals(listOf(other), ledger.activePackages)
+        assertEquals(2 * min, snap(now = 5 * min).msThisHour)
     }
 
     @Test fun `returning within 10 s continues the same session`() {
@@ -111,19 +161,8 @@ class UsageLedgerTest {
         assertEquals(0, s.opensThisHour)
     }
 
-    @Test fun `simultaneous visible apps accrue time and changing focus does not count another open`() {
-        assertEquals(listOf(app, other), ledger.updateVisible(linkedSetOf(app, other), 0L, { true }) { _, _ -> false })
-        ledger.process(UsageEvent(min, other, RESUMED), { true }, true, trackForeground = false) { _, _ -> false }
-        assertEquals(emptyList<String>(), ledger.updateVisible(setOf(app, other), 2 * min, { true }) { _, _ -> false })
-        assertEquals(2 * min, snap(2 * min).msToday)
-        assertEquals(2 * min, ledger.snapshot(other, 2 * min, 0, 0).msToday)
-        ledger.updateVisible(emptySet(), 3 * min, { true }) { _, _ -> false }
-        assertEquals(3 * min, snap(5 * min).msToday)
-        assertEquals(1, snap(5 * min).opensThisHour)
-    }
-
-    @Test fun `visible usage after a reset excludes the portion of an ongoing session before it`() {
-        ledger.updateVisible(setOf(app), 0L, { true }) { _, _ -> false }
+    @Test fun `usage after a reset excludes the portion of an ongoing session before it`() {
+        feed(0, app, RESUMED)
         assertEquals(3 * min, snap(5 * min, dayStart = 2 * min).msToday)
     }
 }

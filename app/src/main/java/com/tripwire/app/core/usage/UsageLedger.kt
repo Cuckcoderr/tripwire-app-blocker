@@ -1,15 +1,18 @@
 package com.tripwire.app.core.usage
 
+import com.tripwire.app.core.policy.GroupUsage
 import com.tripwire.app.core.policy.UsageSnapshot
 
 /** A simplified Android usage event. */
-data class UsageEvent(val ts: Long, val pkg: String?, val type: Type) {
+data class UsageEvent(val ts: Long, val pkg: String?, val type: Type, val activity: String? = null) {
     enum class Type {
         /** An activity of [pkg] came to the front. */
         RESUMED,
 
         /** An activity of [pkg] left the front. */
         PAUSED,
+        /** An activity of [pkg] is no longer visible (also clears a missed pause). */
+        STOPPED,
 
         /** Screen turned off, keyguard shown or device shutting down: nothing is in front. */
         SCREEN_OFF,
@@ -32,13 +35,16 @@ class UsageLedger(private val graceMs: Long = 10_000) {
     private val opens = mutableMapOf<String, MutableList<Long>>()
     private val lastLeft = mutableMapOf<String, Long>()
     private val sessionOpen = mutableMapOf<String, Long>()
-    private val visibleSince = mutableMapOf<String, Long>()
+    private val resumedActivities = mutableMapOf<String, MutableSet<String>>()
+    private val activeSince = linkedMapOf<String, Long>()
 
-    /** The app in front, or null (screen off, or nothing tracked yet). */
-    var current: String? = null
-        private set
+    /** Apps with a resumed activity, most recent session first. */
+    val activePackages: List<String> get() = activeSince.keys.toList().asReversed()
 
-    fun visibleSince(pkg: String): Long? = visibleSince[pkg]
+    /** The app with the most recent active session, or null when none is active. */
+    val current: String? get() = activeSince.keys.lastOrNull()
+
+    fun activeSince(pkg: String): Long? = activeSince[pkg]
 
     /** Adds previously counted opens (e.g. loaded from storage). */
     fun restoreOpens(pkg: String, timestamps: Collection<Long>) {
@@ -57,38 +63,36 @@ class UsageLedger(private val graceMs: Long = 10_000) {
         event: UsageEvent,
         isGuarded: (String) -> Boolean,
         canCount: Boolean,
-        trackForeground: Boolean = true,
         isBlockedAt: (pkg: String, ts: Long) -> Boolean,
     ): Long? {
         when (event.type) {
             UsageEvent.Type.RESUMED -> {
                 val pkg = event.pkg ?: return null
-                if (current == pkg) return null
-                if (trackForeground) current?.let { leave(it, event.ts) }
-                current = pkg
-                return if (trackForeground) enter(pkg, event.ts, isGuarded, canCount, isBlockedAt) else null
+                if (event.activity == null) {
+                    // Older Android versions report a single foreground app. Also fall back
+                    // to that behavior when an event does not identify the activity.
+                    activeSince.keys.filter { it != pkg }.forEach { leave(it, event.ts) }
+                } else {
+                    resumedActivities.getOrPut(pkg) { mutableSetOf() }.add(event.activity)
+                }
+                if (pkg !in activeSince) return enter(pkg, event.ts, isGuarded, canCount, isBlockedAt)
             }
-            UsageEvent.Type.PAUSED -> if (event.pkg != null && current == event.pkg) {
-                if (trackForeground) leave(event.pkg, event.ts)
-                current = null
+            UsageEvent.Type.PAUSED, UsageEvent.Type.STOPPED -> {
+                val pkg = event.pkg ?: return null
+                val activities = resumedActivities[pkg]
+                if (event.activity == null) {
+                    leave(pkg, event.ts)
+                } else if (activities != null) {
+                    activities.remove(event.activity)
+                    if (activities.isEmpty()) leave(pkg, event.ts)
+                } else {
+                    // The package entered on an event without activity metadata.
+                    leave(pkg, event.ts)
+                }
             }
-            UsageEvent.Type.SCREEN_OFF -> {
-                visibleSince.keys.toList().forEach { leave(it, event.ts) }
-                current = null
-            }
+            UsageEvent.Type.SCREEN_OFF -> activeSince.keys.toList().forEach { leave(it, event.ts) }
         }
         return null
-    }
-
-    /** Reconcile simultaneous windows by package, preserving sessions that stayed visible. */
-    fun updateVisible(
-        apps: Set<String>,
-        nowMs: Long,
-        isGuarded: (String) -> Boolean,
-        isBlockedAt: (String, Long) -> Boolean,
-    ): List<String> {
-        (visibleSince.keys - apps).forEach { leave(it, nowMs) }
-        return (apps - visibleSince.keys).filter { enter(it, nowMs, isGuarded, true, isBlockedAt) != null }
     }
 
     /**
@@ -97,7 +101,7 @@ class UsageLedger(private val graceMs: Long = 10_000) {
      * set during the hour or day, so earlier use doesn't count against it.
      */
     fun snapshot(pkg: String, nowMs: Long, hourFromMs: Long, dayFromMs: Long, opensFromMs: Long = hourFromMs): UsageSnapshot {
-        val since = visibleSince[pkg]
+        val since = activeSince[pkg]
         fun foreground(from: Long): Long {
             val closed = sessions[pkg].orEmpty().sumOf { overlap(it.start, it.end, from, nowMs) }
             return closed + if (since != null) overlap(since, nowMs, from, nowMs) else 0
@@ -106,6 +110,29 @@ class UsageLedger(private val graceMs: Long = 10_000) {
         val excluded = if (since != null) sessionOpen[pkg] else null
         val opensThisHour = opens[pkg].orEmpty().count { it in opensFromMs..nowMs && it != excluded }
         return UsageSnapshot(pkg, foreground(hourFromMs), foreground(dayFromMs), opensThisHour)
+    }
+
+    /** Combined time in the group's apps, counting simultaneous sessions only once. */
+    fun groupUsage(packages: Set<String>, nowMs: Long, hourFromMs: Long, dayFromMs: Long): GroupUsage {
+        val firstWindowStart = minOf(hourFromMs, dayFromMs)
+        val intervals = buildList {
+            for (pkg in packages) {
+                sessions[pkg].orEmpty().filterTo(this) { it.end > firstWindowStart }
+                activeSince[pkg]?.let { add(Interval(it, nowMs)) }
+            }
+        }.sortedBy { it.start }
+        var hour = 0L
+        var day = 0L
+        var coveredUntil = firstWindowStart
+        for (interval in intervals) {
+            val start = maxOf(interval.start, coveredUntil)
+            val end = minOf(interval.end, nowMs)
+            if (end <= start) continue
+            hour += overlap(start, end, hourFromMs, nowMs)
+            day += overlap(start, end, dayFromMs, nowMs)
+            coveredUntil = end
+        }
+        return GroupUsage(hour, day)
     }
 
     /** Forgets sessions and opens that ended before [cutoffMs]. */
@@ -117,7 +144,8 @@ class UsageLedger(private val graceMs: Long = 10_000) {
     }
 
     private fun leave(pkg: String, ts: Long) {
-        val since = visibleSince.remove(pkg) ?: return
+        resumedActivities.remove(pkg)
+        val since = activeSince.remove(pkg) ?: return
         if (ts > since) sessions.getOrPut(pkg) { mutableListOf() }.add(Interval(since, ts))
         lastLeft[pkg] = ts
     }
@@ -144,7 +172,7 @@ class UsageLedger(private val graceMs: Long = 10_000) {
                 if (canCount || opens[pkg]?.contains(ts) == true) sessionOpen[pkg] = ts
             }
         }
-        visibleSince[pkg] = ts
+        activeSince[pkg] = ts
         return counted
     }
 

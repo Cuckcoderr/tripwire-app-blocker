@@ -4,7 +4,6 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.tripwire.app.core.policy.AppGroup
 import com.tripwire.app.core.policy.BlockDecision
-import com.tripwire.app.core.policy.ManualBlock
 import com.tripwire.app.core.policy.PolicyEngine
 import com.tripwire.app.core.policy.ScheduleEvaluator
 import com.tripwire.app.core.rules.ChangeGate
@@ -66,9 +65,8 @@ class StatusViewModel @Inject constructor(
     suspend fun blockableApps(): List<AppInfo> = installed.blockable()
 
     fun startManualBlock(apps: Set<String>, minutes: Int) {
-        if (apps.isEmpty() || minutes <= 0) return
         viewModelScope.launch {
-            rules.edit { s, now -> ChangeGate.addManualBlock(s, ManualBlock(UUID.randomUUID().toString(), apps, now.plusMinutes(minutes.toLong()))) }
+            rules.edit { s, now -> ChangeGate.startManualBlock(s, UUID.randomUUID().toString(), apps, minutes, now) }
         }
     }
 
@@ -84,7 +82,7 @@ class StatusViewModel @Inject constructor(
             state.rules.scheduledBlocks.filter { it.enabled }.forEach { b ->
                 ScheduleEvaluator.activeUntil(b, now)?.let { add(ActiveBlock("${b.name} block", state.rules.appsOf(b).toList(), it)) }
             }
-            state.rules.manualBlocks.forEach { add(ActiveBlock("Manual block", it.apps.toList(), it.endsAt)) }
+            state.rules.manualBlocks.forEach { add(ActiveBlock(it.label ?: "Manual block", it.apps.toList(), it.endsAt)) }
         }.sortedBy { it.endsAt.toInstant() }
 
         return StatusUi(

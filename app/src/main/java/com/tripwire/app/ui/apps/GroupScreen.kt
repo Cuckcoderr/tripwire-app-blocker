@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.tripwire.app.core.policy.AppGroup
+import com.tripwire.app.core.rules.LimitField
 import com.tripwire.app.system.AppInfo
 import com.tripwire.app.ui.common.AppChipPicker
 import com.tripwire.app.ui.common.BlockText
@@ -82,9 +83,21 @@ fun GroupScreen(groupId: String?, onDone: () -> Unit, vm: GroupViewModel = hiltV
             AppChipPicker(apps = apps, selected = g.apps, onSelectedChange = { group = g.copy(apps = it) })
             if (showErrors && g.apps.isEmpty()) Text("Choose at least one app.", color = MaterialTheme.colorScheme.error)
 
+            Text("Shared time budget", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 8.dp))
+            Text(
+                "All apps in this group draw from one allowance. It applies alongside individual limits.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            LimitRow("Shared hourly time", "min per hour", g.sharedBudget.hourlyMin, LimitField.HOURLY_MIN, default = 15, step = 1) {
+                group = g.copy(sharedBudget = g.sharedBudget.copy(hourlyMin = it))
+            }
+            LimitRow("Shared daily time", "per day", g.sharedBudget.dailyMin, LimitField.DAILY_MIN, default = 60, step = 5, asDuration = true) {
+                group = g.copy(sharedBudget = g.sharedBudget.copy(dailyMin = it))
+            }
             Text("Limits for each app in the group", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 8.dp))
             Text(
-                "Each app gets these limits on its own. An app's own limits replace the group's. In several groups, the most generous limit counts.",
+                "Each app gets its own allowance. A limit set directly on an app overrides its individual group allowance. If several groups set an individual limit, the most generous one applies.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

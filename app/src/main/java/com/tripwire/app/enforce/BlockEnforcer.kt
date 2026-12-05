@@ -26,7 +26,7 @@ import javax.inject.Singleton
  * while in use, the blur takes the user's blur-in time. If it was already blocked when it came
  * to the front, it blurs in fast.
  *
- * Once fully covered, the app is asked to pause its sound (if that setting is on).
+ * Once fully covered, Tripwire takes audio focus if media blocking is enabled.
  *
  * Main thread only.
  */
@@ -54,6 +54,9 @@ class BlockEnforcer @Inject constructor(
     /** True while an app is being covered; the watcher then checks the foreground app more often. */
     val isActive: Boolean get() = target != null
 
+    /** Prefer an existing cover when another split-screen app is also blocked. */
+    val activePackage: String? get() = target
+
     /**
      * Covers [pkg]. [blockedOnArrival]: the app was already blocked when it came to the front,
      * so it blurs in fast; otherwise the limit ran out during use and it takes [blurIn].
@@ -67,7 +70,11 @@ class BlockEnforcer @Inject constructor(
         pauseAudio: Boolean,
         blockedOnArrival: Boolean,
     ) {
-        if (target == pkg) return
+        if (target == pkg) {
+            // Media may start after the cover appears, or Android may have taken focus back.
+            if (job?.isCompleted == true) updateAudio(pauseAudio)
+            return
+        }
         // Just pressed Go home: usage events may still show the app in front for a moment.
         if (pkg == leftPkg && SystemClock.uptimeMillis() - leftAt < LEAVE_GRACE_MS) return
 
@@ -89,30 +96,29 @@ class BlockEnforcer @Inject constructor(
         val info = BlockText.availableAgain(decision.until, ZonedDateTime.now(decision.until.zone), seconds = true)
         job = scope.launch {
             o.play(blurMs)
-            if (pauseAudio) audio.pause()
+            updateAudio(pauseAudio)
             ProtectionHealth.overlayRefused.value = !o.showCard(
                 apps.icon(pkg), info, "Go home", onButton = { goHome(pkg) }, onFocusLost = { onCheckNow?.invoke() },
             )
         }
     }
 
-    /** Call when the app in front is guarded but allowed. A cover whose block has ended plays backwards. */
     @MainThread
-    fun onAllowed(pkg: String) {
-        if (target == pkg) release()
+    private fun updateAudio(enabled: Boolean) {
+        if (enabled) audio.pause() else audio.resume()
     }
 
-    /** Call when nothing is guarded any more: a cover still up plays backwards, as when its block ends. */
+    /** A cover whose block has ended while the app is still active plays backwards. */
     @MainThread
     fun releaseAll() {
         if (target != null) release()
     }
 
-    /** Call with the app now in front; leaving the blocked app removes the cover at once. */
+    /** Remove the cover immediately when the blocked app leaves the set of active apps. */
     @MainThread
-    fun onForeground(pkg: String?) {
+    fun onActiveApps(packages: Collection<String>) {
         val t = target ?: return
-        if (pkg != t) cancel()
+        if (t !in packages) cancel()
     }
 
     @MainThread
@@ -151,7 +157,7 @@ class BlockEnforcer @Inject constructor(
                 o.dismiss()
                 if (releasing === o) {
                     releasing = null
-                    audio.resume() // the app is usable again; it may carry on playing
+                    audio.resume()
                 }
             }
         }

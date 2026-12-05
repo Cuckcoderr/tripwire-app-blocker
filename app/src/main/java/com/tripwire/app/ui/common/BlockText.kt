@@ -14,6 +14,7 @@ object BlockText {
         BlockReason.HourlyLimit -> "Hourly limit reached"
         BlockReason.DailyLimit -> "Daily limit reached"
         BlockReason.OpenLimit -> "Open limit reached"
+        is BlockReason.SharedBudget -> "${reason.groupName} shared budget reached"
         is BlockReason.Scheduled -> "${reason.name} block"
         is BlockReason.Manual -> "Blocked for now"
     }
@@ -30,6 +31,7 @@ object BlockText {
         is Remaining.MinutesThisHour -> "${r.minutes} min left this hour"
         is Remaining.MinutesToday -> "${r.minutes} min left today"
         is Remaining.OpensThisHour -> if (r.opens == 1) "1 open left this hour" else "${r.opens} opens left this hour"
+        is Remaining.SharedTime -> "${r.minutes} min left ${if (r.daily) "today" else "this hour"} for ${r.groupName}"
     }
 
     /** "15:00", or "15:00:30" with [seconds]; follows the phone's 12/24-hour setting via the locale. */

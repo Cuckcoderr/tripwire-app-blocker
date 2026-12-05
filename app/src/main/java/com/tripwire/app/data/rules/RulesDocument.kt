@@ -5,6 +5,9 @@ import com.tripwire.app.core.policy.AppLimits
 import com.tripwire.app.core.policy.ManualBlock
 import com.tripwire.app.core.policy.Rules
 import com.tripwire.app.core.policy.ScheduledBlock
+import com.tripwire.app.core.policy.SharedBudget
+import com.tripwire.app.core.rules.ChangeGate.MAX_MANUAL_MINUTES
+import com.tripwire.app.core.rules.FocusPreset
 import com.tripwire.app.core.rules.LimitField
 import com.tripwire.app.core.rules.PendingChange
 import com.tripwire.app.core.rules.ThemeMode
@@ -29,10 +32,12 @@ data class RulesDocument(
     val apps: Map<String, AppLimitsDto> = emptyMap(),
     val scheduledBlocks: List<ScheduledBlockDto> = emptyList(),
     val manualBlocks: List<ManualBlockDto> = emptyList(),
+    val focusPresets: List<FocusPresetDto> = emptyList(),
     val pendingChanges: List<PendingChangeDto> = emptyList(),
     val groups: List<GroupDto> = emptyList(),
     /** Per app, when each limit (by [LimitField] name) was first set, in epoch ms. */
     val limitStarts: Map<String, Map<String, Long>> = emptyMap(),
+    val sharedLimitStarts: Map<String, Map<String, Long>> = emptyMap(),
 ) {
     companion object {
         const val CURRENT_SCHEMA = 1
@@ -53,7 +58,14 @@ data class SettingsDto(
 data class AppLimitsDto(val hourlyMin: Int? = null, val dailyMin: Int? = null, val hourlyOpens: Int? = null)
 
 @Serializable
-data class GroupDto(val id: String, val name: String, val apps: List<String> = emptyList(), val limits: AppLimitsDto = AppLimitsDto())
+data class GroupDto(
+    val id: String,
+    val name: String,
+    val apps: List<String> = emptyList(),
+    val limits: AppLimitsDto = AppLimitsDto(),
+    val sharedHourlyMin: Int? = null,
+    val sharedDailyMin: Int? = null,
+)
 
 @Serializable
 data class ScheduledBlockDto(
@@ -68,7 +80,16 @@ data class ScheduledBlockDto(
 )
 
 @Serializable
-data class ManualBlockDto(val id: String, val apps: List<String>, val endsAt: String)
+data class ManualBlockDto(val id: String, val apps: List<String>, val endsAt: String, val label: String? = null)
+
+@Serializable
+data class FocusPresetDto(
+    val id: String,
+    val name: String,
+    val minutes: Int,
+    val apps: List<String> = emptyList(),
+    val groupIds: List<String> = emptyList(),
+)
 
 @Serializable
 sealed interface PendingChangeDto {
@@ -104,16 +125,16 @@ fun RulesDocument.toDomain(): TripwireState {
             dayStartChangedAt = settings.dayStartChangedAtMs?.let(Instant::ofEpochMilli),
             apps = appLimits,
             scheduledBlocks = scheduledBlocks.mapNotNull { it.toDomain() },
-            manualBlocks = manualBlocks.mapNotNull { m -> parseZoned(m.endsAt)?.let { ManualBlock(m.id, m.apps.toSet(), it) } },
+            manualBlocks = manualBlocks.mapNotNull { m -> parseZoned(m.endsAt)?.let { ManualBlock(m.id, m.apps.toSet(), it, m.label) } },
             groups = groups.map { it.toDomain() },
         ),
         watch = WatchSettings(settings.pollIntervalSec, settings.blurInSec).coerced(),
         theme = enumOrNull<ThemeMode>(settings.theme) ?: ThemeMode.SYSTEM,
         pauseAudio = settings.pauseAudio,
+        focusPresets = focusPresets.mapNotNull { it.toDomain() }.distinctBy { it.id },
         pending = pendingChanges.mapNotNull { it.toDomain(appLimits) },
-        limitStarts = limitStarts
-            .mapValues { (_, m) -> m.mapNotNull { (f, ms) -> enumOrNull<LimitField>(f)?.let { it to ms } }.toMap() }
-            .filterValues { it.isNotEmpty() },
+        limitStarts = limitStarts.toLimitStarts(),
+        sharedLimitStarts = sharedLimitStarts.toLimitStarts(),
     )
 }
 
@@ -128,15 +149,27 @@ fun TripwireState.toDocument(): RulesDocument = RulesDocument(
     ),
     apps = rules.apps.mapValues { (_, l) -> l.toDto() },
     scheduledBlocks = rules.scheduledBlocks.map { it.toDto() },
-    manualBlocks = rules.manualBlocks.map { ManualBlockDto(it.id, it.apps.sorted(), it.endsAt.toString()) },
+    manualBlocks = rules.manualBlocks.map { ManualBlockDto(it.id, it.apps.sorted(), it.endsAt.toString(), it.label) },
+    focusPresets = focusPresets.map { FocusPresetDto(it.id, it.name, it.minutes, it.apps.sorted(), it.groupIds.sorted()) },
     pendingChanges = pending.map { it.toDto() },
-    groups = rules.groups.map { GroupDto(it.id, it.name, it.apps.sorted(), it.limits.toDto()) },
+    groups = rules.groups.map { it.toDto() },
     limitStarts = limitStarts.mapValues { (_, m) -> m.mapKeys { it.key.name } },
+    sharedLimitStarts = sharedLimitStarts.mapValues { (_, m) -> m.mapKeys { it.key.name } },
 )
+
+private fun FocusPresetDto.toDomain(): FocusPreset? {
+    if (id.isBlank() || name.isBlank() || minutes !in 1..MAX_MANUAL_MINUTES) return null
+    return FocusPreset(id, name, minutes, apps.toSet(), groupIds.toSet())
+}
 
 private fun AppLimitsDto.toDomain() = AppLimits(hourlyMin, dailyMin, hourlyOpens)
 private fun AppLimits.toDto() = AppLimitsDto(hourlyMin, dailyMin, hourlyOpens)
-private fun GroupDto.toDomain() = AppGroup(id, name, apps.toSet(), limits.toDomain())
+private fun GroupDto.toDomain() = AppGroup(id, name, apps.toSet(), limits.toDomain(), SharedBudget(sharedHourlyMin, sharedDailyMin))
+private fun AppGroup.toDto() = GroupDto(id, name, apps.sorted(), limits.toDto(), sharedBudget.hourlyMin, sharedBudget.dailyMin)
+
+private fun Map<String, Map<String, Long>>.toLimitStarts(): Map<String, Map<LimitField, Long>> =
+    mapValues { (_, m) -> m.mapNotNull { (f, ms) -> enumOrNull<LimitField>(f)?.let { it to ms } }.toMap() }
+        .filterValues { it.isNotEmpty() }
 
 private fun ScheduledBlockDto.toDomain(): ScheduledBlock? {
     val s = parseTime(start) ?: return null
@@ -170,7 +203,7 @@ private fun PendingChangeDto.toDomain(apps: Map<String, AppLimits>): PendingChan
 
 private fun PendingChange.toDto(): PendingChangeDto = when (this) {
     is PendingChange.Limits -> PendingChangeDto.Limits(pkg, limits.toDto(), appliesAt.toString())
-    is PendingChange.Group -> PendingChangeDto.Group(groupId, group?.let { GroupDto(it.id, it.name, it.apps.sorted(), it.limits.toDto()) }, appliesAt.toString())
+    is PendingChange.Group -> PendingChangeDto.Group(groupId, group?.toDto(), appliesAt.toString())
     is PendingChange.Block -> PendingChangeDto.Block(blockId, block?.toDto(), appliesAt.toString())
     is PendingChange.Watch -> PendingChangeDto.Watch(field.name, value, appliesAt.toString())
     is PendingChange.DayStart -> PendingChangeDto.DayStart(value.toString(), appliesAt.toString())

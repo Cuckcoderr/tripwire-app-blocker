@@ -6,11 +6,11 @@ import com.tripwire.app.core.policy.TimeWindows
 import com.tripwire.app.core.policy.UsageSnapshot
 import com.tripwire.app.core.rules.LimitField
 import com.tripwire.app.core.rules.TripwireState
+import com.tripwire.app.core.usage.UsageEvent
 import com.tripwire.app.core.usage.UsageLedger
 import com.tripwire.app.data.db.KvEntity
 import com.tripwire.app.data.db.OpenEventEntity
 import com.tripwire.app.data.db.UsageDao
-import com.tripwire.app.service.AppWindowService
 import com.tripwire.app.system.InteractiveDisplay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -38,11 +38,16 @@ class UsageRepository @Inject constructor(
     private var countedThrough = 0L
     private var lastSavedCounter = 0L
     private var lastPrune = 0L
-    private var usingWindows = false
+    private var lastDisplayOff = Long.MIN_VALUE
 
-    /** The app in front after the last [refresh], or null. */
-    @Volatile var foreground: String? = null
+    /** Apps whose activities appear resumed after the last successful [refresh]. */
+    @Volatile var activePackages: List<String> = emptyList()
         private set
+
+    suspend fun onDisplayOff(now: ZonedDateTime) = mutex.withLock {
+        lastDisplayOff = now.toInstant().toEpochMilli()
+        activePackages = emptyList()
+    }
 
     /** Reads events up to [now] and updates usage. Cheap to call often. */
     suspend fun refresh(state: TripwireState, now: ZonedDateTime) = mutex.withLock {
@@ -50,34 +55,30 @@ class UsageRepository @Inject constructor(
             if (!display.isOn()) return@withContext
             val nowMs = now.toInstant().toEpochMilli()
             val l = ledger ?: init(state, now).also { ledger = it }
-            if (nowMs < lastQueryEnd) return@withContext
+            if (nowMs < lastQueryEnd) {
+                activePackages = emptyList()
+                return@withContext
+            }
             val guarded = state.guardedApps
-            val visible = AppWindowService.visible.value?.mapTo(mutableSetOf()) { it.pkg }
             val newOpens = mutableListOf<OpenEventEntity>()
 
             // Null: the query was skipped or unavailable, so keep the cursor and retry later.
-            val events = source.events(lastQueryEnd, nowMs)
+            val observed = source.events(lastQueryEnd, nowMs)
             if (!display.isOn()) return@withContext
+            val events = observed?.let { withDisplayBoundary(it, nowMs) }
             for (event in events.orEmpty()) {
                 l.process(
                     event,
                     isGuarded = { it in guarded },
                     canCount = event.ts >= countedThrough,
                     isBlockedAt = { pkg, ts -> isBlocked(l, state, pkg, ts, now) },
-                    trackForeground = !usingWindows,
                 )?.let { newOpens += OpenEventEntity(pkg = event.pkg!!, ts = it) }
             }
-            if (visible != null || usingWindows) {
-                l.updateVisible(visible ?: setOfNotNull(l.current), nowMs, { it in guarded }) { pkg, ts ->
-                    isBlocked(l, state, pkg, ts, now)
-                }.forEach { pkg -> newOpens += OpenEventEntity(pkg = pkg, ts = nowMs) }
-            }
-            usingWindows = visible != null
             if (events != null) {
                 lastQueryEnd = nowMs
                 countedThrough = maxOf(countedThrough, nowMs)
             }
-            foreground = l.current.takeIf { events != null }
+            activePackages = if (events != null) l.activePackages else emptyList()
 
             if (newOpens.isNotEmpty()) dao.insertOpens(newOpens)
             if (newOpens.isNotEmpty() || nowMs - lastSavedCounter > SAVE_COUNTER_EVERY_MS) {
@@ -92,18 +93,14 @@ class UsageRepository @Inject constructor(
         }
     }
 
-    suspend fun onDisplayOff(now: ZonedDateTime): Unit = mutex.withLock {
-        if (usingWindows) ledger?.updateVisible(emptySet(), now.toInstant().toEpochMilli(), { false }) { _, _ -> false }
-    }
-
     /**
-     * Whether [pkg], the app in front, was already blocked when it came to the front, as of the
+     * Whether [pkg] was already blocked when it last became active, as of the
      * last [refresh]. False means it was allowed then: the limit ran out or a block started while
      * it was in use.
      */
     suspend fun blockedOnArrival(state: TripwireState, pkg: String, now: ZonedDateTime): Boolean = mutex.withLock {
         val l = ledger ?: return@withLock true
-        val since = l.visibleSince(pkg) ?: return@withLock true
+        val since = l.activeSince(pkg) ?: return@withLock true
         isBlocked(l, state, pkg, since, now)
     }
 
@@ -129,19 +126,39 @@ class UsageRepository @Inject constructor(
         return engine.decide(state.rules, snapshotOf(l, state, pkg, at), pkg, at) is BlockDecision.Blocked
     }
 
+    /** Replay a display-off boundary if the usage history missed it. */
+    private fun withDisplayBoundary(events: List<UsageEvent>, nowMs: Long): List<UsageEvent> {
+        val off = lastDisplayOff
+        if (off !in lastQueryEnd until nowMs) return events
+        val observedWindow = (off - DISPLAY_EVENT_SLOP_MS)..(off + DISPLAY_EVENT_SLOP_MS)
+        if (events.any { it.type == UsageEvent.Type.SCREEN_OFF && it.ts in observedWindow }) return events
+        return (events + UsageEvent(off, null, UsageEvent.Type.SCREEN_OFF)).sortedBy(UsageEvent::ts)
+    }
+
     /** Usage that counts: a limit set during the hour or day ignores use from before it was set. */
     private fun snapshotOf(l: UsageLedger, state: TripwireState, pkg: String, now: ZonedDateTime): UsageSnapshot {
         val hourStart = TimeWindows.hourStart(now).toInstant().toEpochMilli()
         val dayStart = TimeWindows.dayStart(now, state.rules.dayStart, state.rules.dayStartChangedAt).toInstant().toEpochMilli()
         val starts = state.limitStarts[pkg].orEmpty()
         fun from(windowStart: Long, field: LimitField) = maxOf(windowStart, starts[field] ?: windowStart)
-        return l.snapshot(
+        val nowMs = now.toInstant().toEpochMilli()
+        val snapshot = l.snapshot(
             pkg,
-            nowMs = now.toInstant().toEpochMilli(),
+            nowMs = nowMs,
             hourFromMs = from(hourStart, LimitField.HOURLY_MIN),
             dayFromMs = from(dayStart, LimitField.DAILY_MIN),
             opensFromMs = from(hourStart, LimitField.HOURLY_OPENS),
         )
+        val sharedGroups = state.rules.sharedGroupsFor(pkg)
+        if (sharedGroups.isEmpty()) return snapshot
+        return snapshot.copy(sharedUsage = sharedGroups.associate { group ->
+            val groupStarts = state.sharedLimitStarts[group.id].orEmpty()
+            group.id to l.groupUsage(
+                group.apps, nowMs,
+                hourFromMs = maxOf(hourStart, groupStarts[LimitField.HOURLY_MIN] ?: hourStart),
+                dayFromMs = maxOf(dayStart, groupStarts[LimitField.DAILY_MIN] ?: dayStart),
+            )
+        })
     }
 
     private companion object {
@@ -149,5 +166,6 @@ class UsageRepository @Inject constructor(
         const val KEEP_MS = 2 * 24 * 60 * 60 * 1000L
         const val SAVE_COUNTER_EVERY_MS = 60_000L
         const val PRUNE_EVERY_MS = 60 * 60 * 1000L
+        const val DISPLAY_EVENT_SLOP_MS = 1_000L
     }
 }

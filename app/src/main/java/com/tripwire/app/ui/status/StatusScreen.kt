@@ -53,6 +53,7 @@ import com.tripwire.app.core.policy.BlockDecision
 import com.tripwire.app.service.WatchService
 import com.tripwire.app.system.AppInfo
 import com.tripwire.app.core.policy.AppGroup
+import com.tripwire.app.core.rules.ChangeGate.MAX_MANUAL_MINUTES
 import com.tripwire.app.ui.common.AppChipPicker
 import com.tripwire.app.ui.common.AppIcon
 import com.tripwire.app.ui.common.BlockText
@@ -64,14 +65,19 @@ import java.time.ZonedDateTime
 
 /** What is blocked right now, and how much is left of each guarded app. */
 @Composable
-fun StatusScreen(vm: StatusViewModel = hiltViewModel()) {
+fun StatusScreen(onFocus: () -> Unit, vm: StatusViewModel = hiltViewModel()) {
     val ui by vm.ui.collectAsStateWithLifecycle()
     var sheet by remember { mutableStateOf(false) }
     val context = LocalContext.current
 
     Box(Modifier.fillMaxSize()) {
         LazyColumn(contentPadding = PaddingValues(bottom = 96.dp)) {
-            item { Text("Status", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(16.dp)) }
+            item {
+                Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Status", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.weight(1f))
+                    TextButton(onClick = onFocus) { Text("Focus presets") }
+                }
+            }
             if (!ui.loading && !ui.protectionOn) {
                 item {
                     Card(
@@ -155,7 +161,7 @@ private fun BlockNowSheet(
     var hours by remember { mutableStateOf("") }
     var mins by remember { mutableStateOf("30") }
     val total = (hours.toIntOrNull() ?: 0) * 60 + (mins.toIntOrNull() ?: 0)
-    val validTime = total in 1..MAX_MANUAL_MIN
+    val validTime = total in 1..MAX_MANUAL_MINUTES
     // A manual block takes the groups' apps as they are now.
     val chosen = selected + groups.filter { it.id in selectedGroups }.flatMap { it.apps }
 
@@ -221,5 +227,3 @@ private fun DurationField(label: String, value: String, modifier: Modifier, onCh
         modifier = modifier,
     )
 }
-
-private const val MAX_MANUAL_MIN = 12 * 60

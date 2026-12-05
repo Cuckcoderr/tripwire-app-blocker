@@ -16,7 +16,13 @@ internal object LimitEvaluator {
         val runsOutAt: ZonedDateTime?,
     )
 
-    fun evaluate(limits: AppLimits?, usage: UsageSnapshot, rules: Rules, now: ZonedDateTime): Result {
+    fun evaluate(
+        limits: AppLimits?,
+        usage: UsageSnapshot,
+        rules: Rules,
+        now: ZonedDateTime,
+        groupName: String? = null,
+    ): Result {
         if (limits == null) return Result(emptyList(), null, null)
 
         // What is left of each limit; null when that limit isn't set. Zero or less means used up.
@@ -25,8 +31,9 @@ internal object LimitEvaluator {
         val opensLeft = limits.hourlyOpens?.let { it - usage.opensThisHour }
 
         val reasons = buildList {
-            if (hourLeftMs != null && hourLeftMs <= 0) add(ActiveReason(BlockReason.HourlyLimit, TimeWindows.nextHour(now)))
-            if (dayLeftMs != null && dayLeftMs <= 0) add(ActiveReason(BlockReason.DailyLimit, TimeWindows.nextDayStart(now, rules.dayStart)))
+            val shared = groupName?.let { BlockReason.SharedBudget(it) }
+            if (hourLeftMs != null && hourLeftMs <= 0) add(ActiveReason(shared ?: BlockReason.HourlyLimit, TimeWindows.nextHour(now)))
+            if (dayLeftMs != null && dayLeftMs <= 0) add(ActiveReason(shared ?: BlockReason.DailyLimit, TimeWindows.nextDayStart(now, rules.dayStart)))
             if (opensLeft != null && opensLeft <= 0) add(ActiveReason(BlockReason.OpenLimit, TimeWindows.nextHour(now)))
         }
 
@@ -35,8 +42,14 @@ internal object LimitEvaluator {
         val hour = hourLeftMs?.takeIf { it > 0 }
         val day = dayLeftMs?.takeIf { it > 0 }
         val tightest: Remaining? = when {
-            hour != null && (day == null || hour <= day) -> Remaining.MinutesThisHour(ceilMinutes(hour))
-            day != null -> Remaining.MinutesToday(ceilMinutes(day))
+            hour != null && (day == null || hour <= day) -> {
+                val minutes = ceilMinutes(hour)
+                if (groupName == null) Remaining.MinutesThisHour(minutes) else Remaining.SharedTime(groupName, minutes, daily = false)
+            }
+            day != null -> {
+                val minutes = ceilMinutes(day)
+                if (groupName == null) Remaining.MinutesToday(minutes) else Remaining.SharedTime(groupName, minutes, daily = true)
+            }
             opensLeft != null && opensLeft > 0 -> Remaining.OpensThisHour(opensLeft)
             else -> null
         }

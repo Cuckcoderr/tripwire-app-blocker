@@ -35,12 +35,14 @@ sealed interface Remaining {
     data class MinutesThisHour(val minutes: Int) : Remaining
     data class MinutesToday(val minutes: Int) : Remaining
     data class OpensThisHour(val opens: Int) : Remaining
+    data class SharedTime(val groupName: String, val minutes: Int, val daily: Boolean) : Remaining
 }
 
 sealed interface BlockReason {
     data object HourlyLimit : BlockReason
     data object DailyLimit : BlockReason
     data object OpenLimit : BlockReason
+    data class SharedBudget(val groupName: String) : BlockReason
     data class Scheduled(val blockId: String, val name: String) : BlockReason
     data class Manual(val blockId: String) : BlockReason
 }

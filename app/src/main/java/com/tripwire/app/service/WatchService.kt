@@ -16,7 +16,6 @@ import com.tripwire.app.core.time.TimeSource
 import com.tripwire.app.data.rules.RulesRepository
 import com.tripwire.app.data.usage.UsageRepository
 import com.tripwire.app.enforce.BlockEnforcer
-import com.tripwire.app.enforce.WindowCovers
 import com.tripwire.app.system.InstalledApps
 import com.tripwire.app.system.InteractiveDisplay
 import com.tripwire.app.system.Permissions
@@ -37,8 +36,8 @@ import javax.inject.Inject
 
 /**
  * Foreground service that runs the watch loop: every check interval (default 5 s) while the
- * screen is on, read new usage events, ask the policy engine about the app in front, and start
- * the blur if it's blocked. Sleeps while the screen is off and when nothing is guarded.
+ * screen is on, read new usage events, ask the policy engine about active apps, and start
+ * the blur if one is blocked. Sleeps while the screen is off and when nothing is guarded.
  */
 @AndroidEntryPoint
 class WatchService : LifecycleService() {
@@ -53,8 +52,8 @@ class WatchService : LifecycleService() {
 
     private val wake = Channel<Unit>(Channel.CONFLATED)
     private var lastText: String? = null
-    private var windowService: AppWindowService? = null
-    private var windowCovers: WindowCovers? = null
+
+    private data class BlockedApp(val pkg: String, val decision: BlockDecision.Blocked)
 
     override fun onCreate() {
         super.onCreate()
@@ -68,12 +67,10 @@ class WatchService : LifecycleService() {
 
         enforcer.onCheckNow = { wake.trySend(Unit) }
         lifecycleScope.launch { rules.state.collect { wake.trySend(Unit) } }
-        lifecycleScope.launch { AppWindowService.visible.collect { wake.trySend(Unit) } }
         lifecycleScope.launch {
             display.changes.collect { on ->
                 if (!on) {
                     enforcer.cancel()
-                    windowCovers?.clear()
                     usage.onDisplayOff(time.now())
                 }
                 wake.trySend(Unit)
@@ -91,7 +88,6 @@ class WatchService : LifecycleService() {
         _running.value = false
         enforcer.onCheckNow = null
         enforcer.cancel()
-        windowCovers?.clear()
         super.onDestroy()
     }
 
@@ -113,76 +109,42 @@ class WatchService : LifecycleService() {
             val now = time.now()
             if (guarded.isEmpty()) {
                 // E.g. the last manual block ended: a covered app is uncovered the usual way.
-                onMain {
-                    enforcer.releaseAll()
-                    windowCovers?.clear()
-                }
+                onMain { enforcer.releaseAll() }
                 setText("No apps guarded")
                 wake.receive() // wait for a rule change or screen event
                 continue
             }
 
-            onMain { AppWindowService.connected.value?.readWindows() }
             usage.refresh(state, now)
             if (!display.isOn()) continue
-            val observer = AppWindowService.connected.value
-            val windows = AppWindowService.visible.value.takeIf { observer != null }
+            val activeApps = usage.activePackages
+            val coveredApp = enforcer.activePackage
             var nextMs = state.watch.pollInterval.toMillis()
+            var blockedApp: BlockedApp? = null
             fun checkAt(at: ZonedDateTime?) {
                 if (at != null) nextMs = minOf(nextMs, Duration.between(now, at).toMillis().coerceAtLeast(MIN_WAIT_MS))
             }
-
-            if (observer != null && windows != null) {
-                val covered = windows.filter { it.pkg in guarded && it.pkg !in neverBlockable }
-                    .groupBy { it.pkg }
-                    .flatMap { (pkg, appWindows) ->
-                        when (val d = engine.decide(state.rules, usage.snapshot(state, pkg, now), pkg, now)) {
-                            is BlockDecision.Blocked -> {
-                                checkAt(d.until)
-                                appWindows.map { it to "Blocked until ${BlockText.time(d.until)}" }
-                            }
-                            is BlockDecision.Allowed -> {
-                                checkAt(d.nextCheckAt)
-                                emptyList()
-                            }
-                        }
-                    }.toMap()
-                onMain {
-                    if (!display.isOn() || AppWindowService.connected.value !== observer || AppWindowService.visible.value != windows) {
-                        return@onMain
-                    }
-                    if (windowService !== observer) {
-                        enforcer.cancel()
-                        windowCovers?.clear()
-                        windowService = observer
-                        windowCovers = WindowCovers(observer)
-                    }
-                    windowCovers?.show(windows, covered)
-                }
-            } else {
-                onMain {
-                    windowCovers?.clear()
-                    windowCovers = null
-                    windowService = null
-                    enforcer.onForeground(usage.foreground)
-                }
-                val fg = usage.foreground
-                if (fg != null && fg in guarded && fg !in neverBlockable) when (
-                    val d = engine.decide(state.rules, usage.snapshot(state, fg, now), fg, now)
-                ) {
+            for (pkg in activeApps) {
+                if (pkg !in guarded || pkg in neverBlockable) continue
+                when (val d = engine.decide(state.rules, usage.snapshot(state, pkg, now), pkg, now)) {
                     is BlockDecision.Blocked -> {
-                        val onArrival = usage.blockedOnArrival(state, fg, now)
-                        onMain {
-                            if (display.isOn()) enforcer.enforce(lifecycleScope, fg, d, state.watch.blurIn, state.pauseAudio, onArrival)
-                        }
+                        checkAt(d.until)
+                        if (blockedApp == null || pkg == coveredApp) blockedApp = BlockedApp(pkg, d)
                     }
-                    is BlockDecision.Allowed -> {
-                        onMain { enforcer.onAllowed(fg) }
-                        checkAt(d.nextCheckAt)
-                    }
-                } else if (fg != null) {
-                    onMain { enforcer.onAllowed(fg) }
+                    is BlockDecision.Allowed -> checkAt(d.nextCheckAt)
                 }
+            }
+            val selected = blockedApp
+            val onArrival = selected != null && usage.blockedOnArrival(state, selected.pkg, now)
+            onMain {
+                if (!display.isOn()) return@onMain
+                if (activeApps != usage.activePackages) {
+                    wake.trySend(Unit)
+                    return@onMain
+                }
+                enforcer.onActiveApps(activeApps)
+                if (selected == null) enforcer.releaseAll()
+                else enforcer.enforce(lifecycleScope, selected.pkg, selected.decision, state.watch.blurIn, state.pauseAudio, onArrival)
             }
             // While an app is covered, notice quickly when the user leaves it or the block ends.
             if (enforcer.isActive) nextMs = minOf(nextMs, COVERED_TICK_MS)
